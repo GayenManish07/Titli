@@ -1,0 +1,49 @@
+# Natural Indian English voice profile (Sarvam Bulbul v4 Flash — Simran Customer Persona)
+id: sarvam_english_in
+display_name: "Simran — Indian English (en-IN)"
+engine: sarvam_bulbul
+language: en-IN
+description: "Low-latency Indian English conversational agent persona powered by Sarvam Bulbul v4 Flash"
+speed: 1.0
+
+model: "bulbul:v4-flash"
+speaker: "simran_en_customer"
+default_language: "en-IN"
+pace: 1.0
+loudness: 1.0
+temperature: 0.55
+
+speakers_by_language:
+  en-IN:
+    model: "bulbul:v4-flash"
+    speaker: "simran_en_customer"
+  hi-IN:
+    model: "bulbul:v4-flash"
+    speaker: "shubh_enhi_ads"
+
+styles:
+  warm:
+    model: "bulbul:v4-flash"
+    speaker: "simran_en_customer"
+    pace: 0.97
+    temperature: 0.6
+  casual:
+    model: "bulbul:v4-flash"
+    speaker: "simran_en_customer"
+    pace: 1.03
+    temperature: 0.65
+  playful:
+    model: "bulbul:v4-flash"
+    speaker: "shubh_enhi_ads"
+    pace: 1.06
+    temperature: 0.75
+  thoughtful:
+    model: "bulbul:v4-flash"
+    speaker: "simran_en_customer"
+    pace: 0.92
+    temperature: 0.42
+  formal:
+    model: "bulbul:v4-flash"
+    speaker: "simran_en_customer"
+    pace: 0.95
+    temperature: 0.35

@@ -1,0 +1,26 @@
+name: hermes_sarvam_voice
+version: "0.1.0"
+description: "Zero-GPU Sarvam AI multilingual Indian TTS provider (Bulbul v4 Flash / v3 via Voice Hub) with Mayura translation & Sarvam Vision document parsing helpers"
+author: "hermes-sarvam-voice"
+kind: standalone
+optional_env:
+  - HERMES_VOICE_HUB_URL
+  - VOICE_HUB_API_KEY
+  - SARVAM_API_KEY
+config_schema:
+  base_url:
+    type: string
+    default: "http://127.0.0.1:8085"
+    description: "Base URL of the local Hermes Sarvam Voice Hub server"
+  voice:
+    type: string
+    default: "sarvam_hinglish_default"
+    description: "Default Sarvam voice profile ID served by Hermes Sarvam Voice Hub"
+  language_code:
+    type: string
+    default: "hi-IN"
+    description: "Default BCP-47 Indian language code (e.g. hi-IN, en-IN, ta-IN, bn-IN, mr-IN, te-IN)"
+  sample_rate:
+    type: integer
+    default: 24000
+    description: "PCM streaming sample rate in Hz"

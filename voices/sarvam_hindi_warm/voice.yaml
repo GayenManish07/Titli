@@ -1,0 +1,40 @@
+# Warm conversational Hindi / Hinglish voice profile (Sarvam Bulbul v3 — Ritu)
+id: sarvam_hindi_warm
+display_name: "Ritu — Hindi Warm (हिन्दी)"
+engine: sarvam_bulbul
+language: hi-IN
+description: "Warm, empathetic conversational Hindi and Hinglish voice powered by Sarvam Bulbul v3"
+speed: 0.98
+
+model: "bulbul:v3"
+speaker: "ritu"
+default_language: "hi-IN"
+pace: 0.98
+loudness: 1.05
+temperature: 0.65
+
+speakers_by_language:
+  hi-IN: "ritu"
+  en-IN: "priya"
+
+styles:
+  warm:
+    speaker: "ritu"
+    pace: 0.95
+    temperature: 0.65
+  casual:
+    speaker: "ritu"
+    pace: 1.02
+    temperature: 0.7
+  playful:
+    speaker: "priya"
+    pace: 1.06
+    temperature: 0.78
+  thoughtful:
+    speaker: "ritu"
+    pace: 0.91
+    temperature: 0.45
+  formal:
+    speaker: "shubh"
+    pace: 0.94
+    temperature: 0.35

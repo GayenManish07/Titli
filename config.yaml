@@ -1,0 +1,169 @@
+# Hermes Sarvam Voice Hub Configuration
+# Zero-GPU, Sarvam AI-powered pan-Indian multilingual desktop voice agent.
+
+server:
+  host: "127.0.0.1"
+  port: 8085
+  # Optional API key (or set VOICE_HUB_API_KEY env var). Empty or placeholder = open on loopback.
+  api_key: "${VOICE_HUB_API_KEY:-}"
+  cors_origins:
+    - "http://127.0.0.1:5175"
+    - "http://localhost:5175"
+    - "app://."
+
+# Global Sarvam AI API settings shared across engines & utility endpoints
+sarvam:
+  api_key: "${SARVAM_API_KEY:-your_sarvam_api_key_here}"
+  base_url: "https://api.sarvam.ai"
+  translate_model: "mayura:v1"
+  translate_fallback_model: "sarvam-translate:v1"
+  prism_model: "sarvam-prism"
+  prism_enabled: true
+  doc_parse_poll_interval_s: 1.5
+  doc_parse_timeout_s: 120.0
+
+# Directory containing drop-in Indian voice profile folders (each with voice.yaml)
+voices_dir: "./voices"
+default_voice: "sarvam_hinglish_default"
+
+# ---------------------------------------------------------------------------
+# Pluggable TTS Engines (server/modules/tts/<name>/module.py)
+# ---------------------------------------------------------------------------
+tts:
+  active_engine: "sarvam_bulbul"
+  sample_rate: 24000
+  # Dual-stage chunking tuned for minimum Time-To-First-Audio (TTFA)
+  chunker:
+    first_clause_min_chars: 24
+    first_clause_max_chars: 110
+    sentence_min_chars: 40
+    sentence_max_chars: 220
+  engines:
+    sarvam_bulbul:
+      api_key: "${SARVAM_API_KEY:-your_sarvam_api_key_here}"
+      base_url: "https://api.sarvam.ai"
+      ws_url: "wss://api.sarvam.ai/text-to-speech/ws"
+      model: "bulbul:v4-flash"
+      fallback_model: "bulbul:v3"
+      speaker: "shubh_enhi_ads"
+      language_code: "hi-IN"
+      sample_rate: 24000
+      pace: 1.0
+      loudness: 1.0
+      temperature: 0.6
+      min_buffer_size: 50
+      use_websocket: true
+      timeout_s: 30.0
+
+# ---------------------------------------------------------------------------
+# Pluggable STT Engines (server/modules/stt/<name>/module.py)
+# ---------------------------------------------------------------------------
+stt:
+  active_engine: "sarvam_saaras"
+  language: "unknown"             # "unknown" = automatic detection across 22 Indian languages
+  mode: "codemix"                 # transcribe | translate | verbatim | translit | codemix
+  engines:
+    sarvam_saaras:
+      api_key: "${SARVAM_API_KEY:-your_sarvam_api_key_here}"
+      base_url: "https://api.sarvam.ai"
+      ws_url: "wss://api.sarvam.ai/speech-to-text/ws"
+      model: "saaras:v4"
+      language_code: "unknown"
+      mode: "codemix"
+      use_websocket: false
+      timeout_s: 30.0
+
+# ---------------------------------------------------------------------------
+# Pluggable Wake-Word Engines (server/modules/wake/<name>/module.py)
+# ---------------------------------------------------------------------------
+wake:
+  active_engine: "none"           # none (default zero-setup) | openwakeword (optional CPU TFLite)
+  engines:
+    none: {}
+    openwakeword:
+      model_path: "./models/hey_hermes.tflite"
+      threshold: 0.45
+      confirmation_frames: 2
+      cooldown_s: 1.5
+
+# ---------------------------------------------------------------------------
+# Pluggable Agent Backends (server/modules/agent/<name>/module.py)
+# ---------------------------------------------------------------------------
+agent:
+  # Works out of the box with just SARVAM_API_KEY!
+  # Switch to "hermes_runs" for instant full Hermes OS Agent integration.
+  active_engine: "sarvam_chat"    # sarvam_chat | hermes_runs
+  spoken_style_prefix: >-
+    [Voice mode: respond concisely and naturally as spoken conversation without
+    markdown formatting, code fences, or bullet lists unless asked. Match the
+    user's Indian language or code-mixed style naturally (Hinglish, Hindi, Tamil,
+    Bengali, Marathi, Telugu, Kannada, Malayalam, Gujarati, Punjabi, Odia, or
+    Indian English). You may optionally start a response with one silent tone
+    tag — [playful], [casual], [thoughtful], or [formal] — when it fits the
+    emotion of your reply.]
+  engines:
+    sarvam_chat:
+      api_key: "${SARVAM_API_KEY:-your_sarvam_api_key_here}"
+      base_url: "https://api.sarvam.ai"
+      model: "sarvam-105b-conversations"
+      session_id: "hermes-sarvam-default"
+      temperature: 0.4
+      max_tokens: 512
+      max_tool_rounds: 3
+      enable_tools: true
+      timeout_s: 90.0
+    hermes_runs:
+      base_url: "http://127.0.0.1:8642"
+      api_key: "${HERMES_API_KEY:-your_hermes_api_key_here}"
+      model: "hermes-agent"
+      session_id: "hermes-sarvam-default"
+      timeout_s: 180.0
+
+# ---------------------------------------------------------------------------
+# Voice Turn-Taking, VAD, Barge-In & Multilingual Dismiss / Approval Behavior
+# ---------------------------------------------------------------------------
+turn:
+  default_mode: "continuous"      # continuous | wake_continuous | push_to_talk
+  vad_rms_threshold: 250          # int16 RMS (0..32767)
+  vad_min_speech_ms: 240
+  vad_silence_ms: 850             # End-of-speech pause (tight for low latency)
+  max_utterance_s: 30.0
+  barge_in_enabled: true
+  barge_in_rms_threshold: 1400    # Elevated echo-guard floor while speaking
+  barge_in_min_ms: 220
+  idle_dismiss_s: 20.0            # Auto-hide overlay after 20s idle in wake_continuous mode
+  dismiss_phrases:
+    - "sleep"
+    - "dismiss"
+    - "goodbye"
+    - "bye"
+    - "go to sleep"
+    - "hide"
+    - "never mind"
+    - "stop listening"
+    - "close yourself"
+    - "you can go"
+    - "go away"
+    - "आप जा सकते हो"
+    - "बंद हो जाओ"
+    - "सो जाओ"
+    - "अलविदा"
+  approval_yes_phrases:
+    - "approve"
+    - "allow"
+    - "yes"
+    - "go ahead"
+    - "confirm"
+    - "हाँ"
+    - "हां"
+    - "ठीक है"
+    - "कर दो"
+  approval_no_phrases:
+    - "deny"
+    - "reject"
+    - "no"
+    - "cancel"
+    - "block"
+    - "नहीं"
+    - "मत करो"
+    - "रोको"

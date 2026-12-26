@@ -1,0 +1,40 @@
+# Conversational Telugu / Tenglish voice profile (Sarvam Bulbul v3 — Priya)
+id: sarvam_telugu
+display_name: "Priya — Telugu / Tenglish (తెలుగు)"
+engine: sarvam_bulbul
+language: te-IN
+description: "Natural Telugu and Tenglish conversational voice powered by Sarvam Bulbul v3"
+speed: 1.0
+
+model: "bulbul:v3"
+speaker: "priya"
+default_language: "te-IN"
+pace: 1.0
+loudness: 1.0
+temperature: 0.6
+
+speakers_by_language:
+  te-IN: "priya"
+  en-IN: "priya"
+
+styles:
+  warm:
+    speaker: "priya"
+    pace: 0.96
+    temperature: 0.64
+  casual:
+    speaker: "priya"
+    pace: 1.03
+    temperature: 0.68
+  playful:
+    speaker: "priya"
+    pace: 1.06
+    temperature: 0.76
+  thoughtful:
+    speaker: "priya"
+    pace: 0.92
+    temperature: 0.45
+  formal:
+    speaker: "priya"
+    pace: 0.95
+    temperature: 0.35

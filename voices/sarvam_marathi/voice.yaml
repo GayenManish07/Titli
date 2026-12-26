@@ -1,0 +1,41 @@
+# Conversational Marathi voice profile (Sarvam Bulbul v3 — Aditya)
+id: sarvam_marathi
+display_name: "Aditya — Marathi (मराठी)"
+engine: sarvam_bulbul
+language: mr-IN
+description: "Crisp, natural Marathi conversational voice powered by Sarvam Bulbul v3"
+speed: 1.0
+
+model: "bulbul:v3"
+speaker: "aditya"
+default_language: "mr-IN"
+pace: 1.0
+loudness: 1.0
+temperature: 0.6
+
+speakers_by_language:
+  mr-IN: "aditya"
+  hi-IN: "aditya"
+  en-IN: "aditya"
+
+styles:
+  warm:
+    speaker: "aditya"
+    pace: 0.96
+    temperature: 0.62
+  casual:
+    speaker: "aditya"
+    pace: 1.03
+    temperature: 0.68
+  playful:
+    speaker: "aditya"
+    pace: 1.06
+    temperature: 0.75
+  thoughtful:
+    speaker: "aditya"
+    pace: 0.92
+    temperature: 0.45
+  formal:
+    speaker: "aditya"
+    pace: 0.95
+    temperature: 0.35

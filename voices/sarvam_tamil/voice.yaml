@@ -1,0 +1,40 @@
+# Conversational Tamil / Tanglish voice profile (Sarvam Bulbul v3 — Kavya)
+id: sarvam_tamil
+display_name: "Kavya — Tamil / Tanglish (தமிழ்)"
+engine: sarvam_bulbul
+language: ta-IN
+description: "Clear, natural Tamil and Tanglish voice profile powered by Sarvam Bulbul v3"
+speed: 1.0
+
+model: "bulbul:v3"
+speaker: "kavya"
+default_language: "ta-IN"
+pace: 1.0
+loudness: 1.0
+temperature: 0.6
+
+speakers_by_language:
+  ta-IN: "kavya"
+  en-IN: "priya"
+
+styles:
+  warm:
+    speaker: "kavya"
+    pace: 0.96
+    temperature: 0.65
+  casual:
+    speaker: "kavya"
+    pace: 1.03
+    temperature: 0.68
+  playful:
+    speaker: "kavya"
+    pace: 1.07
+    temperature: 0.75
+  thoughtful:
+    speaker: "kavya"
+    pace: 0.92
+    temperature: 0.45
+  formal:
+    speaker: "aditya"
+    pace: 0.95
+    temperature: 0.35

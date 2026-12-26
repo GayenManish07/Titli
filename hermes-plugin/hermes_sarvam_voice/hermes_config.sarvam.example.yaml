@@ -1,0 +1,40 @@
+# Drop-in Hermes Agent configuration snippet for Sarvam 105B + Hermes Sarvam Voice Hub.
+#
+# Merge into your ~/.hermes/config.yaml and set real keys in your environment or ~/.hermes/.env:
+#   SARVAM_API_KEY=your_sarvam_api_key_here
+#   HERMES_API_KEY=your_hermes_api_key_here
+#   VOICE_HUB_API_KEY=your_voice_hub_api_key_here
+#
+# Install plugin:
+#   hermes plugins install d:\coding\voice_clone\hermes-sarvam-voice\hermes-plugin\hermes_sarvam_voice
+
+model:
+  provider: custom
+  base_url: "https://api.sarvam.ai/v2"
+  default: "sarvam-105b"
+  api_key: "${SARVAM_API_KEY:-your_sarvam_api_key_here}"
+
+# Enable local Hermes API server so Voice Hub's `hermes_runs` backend can stream
+# full OS-agent tool execution, approvals, and barge-in /stop cancellation.
+api_server:
+  enabled: true
+  host: "127.0.0.1"
+  port: 8642
+  api_key: "${HERMES_API_KEY:-your_hermes_api_key_here}"
+
+# Register the zero-dependency Hermes Sarvam Voice TTS plugin
+plugins:
+  enabled:
+    - hermes_sarvam_voice
+  config:
+    hermes_sarvam_voice:
+      base_url: "http://127.0.0.1:8085"
+      voice: "sarvam_hinglish_default"
+      language_code: "hi-IN"
+      sample_rate: 24000
+      api_key: "${VOICE_HUB_API_KEY:-your_voice_hub_api_key_here}"
+
+# Route Hermes spoken responses through local Hermes Sarvam Voice Hub (Bulbul v4 Flash / v3)
+tts:
+  provider: hermes_sarvam_voice
+  voice: sarvam_hinglish_default

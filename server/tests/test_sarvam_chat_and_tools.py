@@ -1,0 +1,461 @@
+"""Unit tests for SarvamChatAgent (SSE + tools + stop_run), HermesRunsAgentBackend, and SarvamPrismIntentGate."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from conftest import TEST_HERMES_KEY, TEST_SARVAM_KEY, make_mock_httpx_client
+from hermes_sarvam.interfaces.agent import AgentEventType
+from hermes_sarvam.vad import SarvamPrismIntentGate
+from modules.agent.hermes_runs.module import HermesRunsAgentBackend
+from modules.agent.sarvam_chat.module import SarvamChatAgent
+
+
+def _sse_body(chunks: list[dict[str, Any] | str]) -> bytes:
+    lines: list[str] = []
+    for item in chunks:
+        if isinstance(item, str):
+            lines.append(f"data: {item}\n\n")
+        else:
+            lines.append(f"data: {json.dumps(item, ensure_ascii=False)}\n\n")
+    return "".join(lines).encode("utf-8")
+
+
+def test_sarvam_chat_streaming_sse_and_history() -> None:
+    captured_req: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_req["path"] = request.url.path
+        captured_req["sub_key"] = request.headers.get("api-subscription-key")
+        captured_req["auth"] = request.headers.get("authorization")
+        captured_req["body"] = json.loads(request.read().decode("utf-8"))
+        sse = _sse_body(
+            [
+                {"choices": [{"delta": {"content": "[warm] Namaste! "}}]},
+                {"choices": [{"delta": {"content": "Aaj main aapki kya madad karoon?"}}]},
+                "[DONE]",
+            ]
+        )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+
+    async def _run() -> None:
+        agent = SarvamChatAgent()
+        await agent.load({"api_key": TEST_SARVAM_KEY, "model": "sarvam-105b"})
+        assert agent.is_ready() is True
+        await agent._client.aclose()  # type: ignore[union-attr]
+        agent._client = make_mock_httpx_client(handler)
+
+        events = [
+            ev
+            async for ev in agent.stream_turn(
+                "Hello bhai",
+                session_id="sess-1",
+                system_prefix="Be brief.",
+                language_code="hi-IN",
+            )
+        ]
+
+        types = [e.type for e in events]
+        assert types == [
+            AgentEventType.RUN_STARTED,
+            AgentEventType.TEXT_DELTA,
+            AgentEventType.TEXT_DELTA,
+            AgentEventType.RUN_COMPLETED,
+        ]
+        assert events[-1].text == "[warm] Namaste! Aaj main aapki kya madad karoon?"
+        assert captured_req["path"] == "/v2/chat/completions"
+        assert captured_req["sub_key"] == TEST_SARVAM_KEY
+        assert captured_req["auth"] == f"Bearer {TEST_SARVAM_KEY}"
+        assert captured_req["body"]["model"] == "sarvam-105b"
+        assert captured_req["body"]["stream"] is True
+        sys_msg = captured_req["body"]["messages"][0]["content"]
+        assert "Hindi (hi-IN)" in sys_msg
+
+        hist = agent.get_history("sess-1")
+        assert len(hist) == 2
+        assert hist[0] == {"role": "user", "content": "Hello bhai"}
+        assert "Namaste!" in hist[1]["content"]
+        await agent.unload()
+
+    asyncio.run(_run())
+
+
+def test_sarvam_chat_tool_calling_roundtrip_all_three_tools(tmp_path: Path) -> None:
+    sample_pdf = tmp_path / "invoice.pdf"
+    sample_pdf.write_bytes(b"%PDF-1.4\n%Mock Indian invoice\n")
+
+    chat_round = 0
+    seen_paths: list[str] = []
+    tool_messages_sent: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal chat_round
+        path = request.url.path
+        seen_paths.append(path)
+
+        if path == "/v2/chat/completions":
+            body = json.loads(request.read().decode("utf-8"))
+            chat_round += 1
+            if chat_round == 1:
+                sse = _sse_body(
+                    [
+                        {
+                            "choices": [
+                                {
+                                    "delta": {
+                                        "tool_calls": [
+                                            {
+                                                "index": 0,
+                                                "id": "call_tr",
+                                                "function": {
+                                                    "name": "translate_indian_text",
+                                                    "arguments": json.dumps(
+                                                        {
+                                                            "text": "Good morning",
+                                                            "target_language_code": "ta-IN",
+                                                        }
+                                                    ),
+                                                },
+                                            },
+                                            {
+                                                "index": 1,
+                                                "id": "call_doc",
+                                                "function": {
+                                                    "name": "parse_indian_document",
+                                                    "arguments": json.dumps(
+                                                        {
+                                                            "file_path": str(sample_pdf),
+                                                            "language": "en-IN",
+                                                        }
+                                                    ),
+                                                },
+                                            },
+                                            {
+                                                "index": 2,
+                                                "id": "call_lang",
+                                                "function": {
+                                                    "name": "get_supported_languages",
+                                                    "arguments": "{}",
+                                                },
+                                            },
+                                        ]
+                                    }
+                                }
+                            ]
+                        },
+                        "[DONE]",
+                    ]
+                )
+                return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+
+            tool_messages_sent.extend(m for m in body["messages"] if m.get("role") == "tool")
+            sse2 = _sse_body(
+                [
+                    {
+                        "choices": [
+                            {
+                                "delta": {
+                                    "content": "Vanakkam! Your invoice total is 450 rupees across 11 TTS languages."
+                                }
+                            }
+                        ]
+                    },
+                    "[DONE]",
+                ]
+            )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse2)
+
+        if path == "/translate":
+            req_json = json.loads(request.read().decode("utf-8"))
+            assert req_json["model"] == "mayura:v1"
+            assert req_json["target_language_code"] == "ta-IN"
+            return httpx.Response(
+                200,
+                json={"translated_text": "காலை வணக்கம்", "source_language_code": "en-IN"},
+            )
+
+        if path == "/doc-ai/v1/job/parse":
+            return httpx.Response(200, json={"job_id": "job-42", "status": "pending"})
+
+        if path == "/doc-ai/v1/job/job-42/status":
+            return httpx.Response(200, json={"job_id": "job-42", "status": "completed"})
+
+        if path == "/doc-ai/v1/job/job-42/results":
+            return httpx.Response(200, json={"markdown": "# Invoice\nTotal: Rs. 450"})
+
+        return httpx.Response(404, text=f"Unhandled {path}")
+
+    async def _run() -> None:
+        agent = SarvamChatAgent()
+        await agent.load(
+            {
+                "api_key": TEST_SARVAM_KEY,
+                "doc_parse_poll_interval_s": 0.05,
+                "allowed_doc_dirs": [str(tmp_path)],
+            }
+        )
+        await agent._client.aclose()  # type: ignore[union-attr]
+        agent._client = make_mock_httpx_client(handler)
+
+        events = [ev async for ev in agent.stream_turn("Translate, parse invoice, list languages")]
+
+        started_tools = [e.tool for e in events if e.type == AgentEventType.TOOL_STARTED]
+        completed_tools = [
+            (e.tool, e.is_error) for e in events if e.type == AgentEventType.TOOL_COMPLETED
+        ]
+        assert started_tools == [
+            "translate_indian_text",
+            "parse_indian_document",
+            "get_supported_languages",
+        ]
+        assert completed_tools == [
+            ("translate_indian_text", False),
+            ("parse_indian_document", False),
+            ("get_supported_languages", False),
+        ]
+        assert chat_round == 2
+        assert "/translate" in seen_paths
+        assert "/doc-ai/v1/job/parse" in seen_paths
+        assert "/doc-ai/v1/job/job-42/status" in seen_paths
+        assert "/doc-ai/v1/job/job-42/results" in seen_paths
+
+        tool_map = {m["name"]: json.loads(m["content"]) for m in tool_messages_sent}
+        assert tool_map["translate_indian_text"]["translated_text"] == "காலை வணக்கம்"
+        assert "Rs. 450" in tool_map["parse_indian_document"]["content"]
+        assert tool_map["get_supported_languages"]["tts_count"] == 11
+        assert tool_map["get_supported_languages"]["stt_count"] >= 22
+
+        # Verify sensitive / invalid file paths are rejected safely
+        env_file = tmp_path / ".env"
+        env_file.write_text("DUMMY=1", encoding="utf-8")
+        with pytest.raises(ValueError, match="not permitted"):
+            await agent.tool_parse_indian_document(str(env_file))
+
+        bad_ext = tmp_path / "script.py"
+        bad_ext.write_text("print(1)", encoding="utf-8")
+        with pytest.raises(ValueError, match="Unsupported document extension"):
+            await agent.tool_parse_indian_document(str(bad_ext))
+
+        await agent.unload()
+
+    asyncio.run(_run())
+
+
+def test_sarvam_chat_stop_run_cancels_in_flight_stream() -> None:
+    class _SlowSSEStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for i in range(1, 6):
+                payload = json.dumps({"choices": [{"delta": {"content": f"part-{i} "}}]})
+                yield f"data: {payload}\n\n".encode("utf-8")
+                await asyncio.sleep(0.02)
+            yield b"data: [DONE]\n\n"
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_SlowSSEStream(),
+        )
+
+    async def _run() -> None:
+        agent = SarvamChatAgent()
+        await agent.load({"api_key": TEST_SARVAM_KEY})
+        await agent._client.aclose()  # type: ignore[union-attr]
+        agent._client = make_mock_httpx_client(handler)
+
+        deltas: list[str] = []
+        run_id = ""
+        stopped = False
+        async for ev in agent.stream_turn("Tell me a long story", session_id="cancel-sess"):
+            if ev.type == AgentEventType.RUN_STARTED:
+                run_id = ev.run_id
+            elif ev.type == AgentEventType.TEXT_DELTA:
+                deltas.append(ev.text)
+                if not stopped:
+                    stopped = await agent.stop_run(run_id)
+
+        assert stopped is True
+        assert 1 <= len(deltas) < 5
+        # Unknown run_id returns False cleanly
+        assert await agent.stop_run("nonexistent-run") is False
+        # Cancelled turn should not commit partial text to history
+        assert agent.get_history("cancel-sess") == []
+        await agent.unload()
+
+    asyncio.run(_run())
+
+
+def test_sarvam_chat_placeholder_key_emits_error_event() -> None:
+    async def _run() -> None:
+        agent = SarvamChatAgent()
+        await agent.load({"api_key": "your_sarvam_api_key_here"})
+        assert agent.is_ready() is False
+        events = [ev async for ev in agent.stream_turn("Hi")]
+        assert len(events) == 1
+        assert events[0].type == AgentEventType.ERROR
+        assert "SARVAM_API_KEY" in events[0].text
+        await agent.unload()
+
+    asyncio.run(_run())
+
+
+def test_hermes_runs_backend_language_injection_and_approval_contract() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.read().decode("utf-8")) if request.content else {}
+        seen.append({"method": request.method, "path": request.url.path, "body": body})
+        if request.url.path == "/v1/runs":
+            return httpx.Response(200, json={"run_id": "run-99"})
+        if request.url.path == "/v1/runs/run-99/events":
+            sse = (
+                'event: approval.request\ndata: {"request_id":"req-7","execution_generation":3,'
+                '"command":"ls","description":"List files"}\n\n'
+                'event: message.delta\ndata: {"delta":"Ho gaya!"}\n\n'
+                'event: run.completed\ndata: {"output":"Ho gaya!"}\n\n'
+            ).encode("utf-8")
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        if request.url.path in ("/v1/runs/run-99/approval", "/v1/runs/run-99/stop"):
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(404)
+
+    async def _run() -> None:
+        backend = HermesRunsAgentBackend()
+        await backend.load({"base_url": "http://127.0.0.1:8642", "api_key": TEST_HERMES_KEY})
+        await backend._client.aclose()  # type: ignore[union-attr]
+        backend._client = make_mock_httpx_client(handler, base_url="http://127.0.0.1:8642")
+
+        events = [
+            ev
+            async for ev in backend.stream_turn(
+                "Files dikhao",
+                session_id="s-1",
+                system_prefix="Voice mode.",
+                language_code="hi-IN",
+            )
+        ]
+        assert any(e.type == AgentEventType.APPROVAL_REQUEST and e.execution_generation == 3 for e in events)
+        assert any(e.type == AgentEventType.TEXT_DELTA and e.text == "Ho gaya!" for e in events)
+        assert "Hindi (hi-IN)" in seen[0]["body"]["instructions"]
+
+        ok = await backend.respond_approval("run-99", "once", approval_id="req-7", execution_generation=3)
+        assert ok is True
+        approval_body = next(x["body"] for x in seen if x["path"] == "/v1/runs/run-99/approval")
+        assert set(approval_body.keys()) == {"request_id", "execution_generation", "choice"}
+        assert approval_body == {"request_id": "req-7", "execution_generation": 3, "choice": "once"}
+
+        assert await backend.stop_run("run-99") is True
+        await backend.unload()
+
+    asyncio.run(_run())
+
+
+def test_sarvam_prism_intent_gate_multilingual_and_fallbacks() -> None:
+    responses: list[httpx.Response] = []
+    seen_payloads: list[dict[str, Any]] = []
+    seen_paths: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        seen_payloads.append(json.loads(request.read().decode("utf-8")))
+        return responses.pop(0)
+
+    async def _run() -> None:
+        # 1. Placeholder key disables Prism cleanly without network calls
+        gate_off = SarvamPrismIntentGate(api_key="your_sarvam_api_key_here")
+        assert gate_off.is_available is False
+        assert await gate_off.classify("ab so jao") == "none"
+
+        # 2. Live-configured Prism gate with mocked /v2/systemone responses
+        client = make_mock_httpx_client(handler)
+        gate = SarvamPrismIntentGate(
+            api_key=TEST_SARVAM_KEY,
+            model="sarvam-prism",
+            client=client,
+        )
+        assert gate.is_available is True
+
+        # Dismiss in Hinglish via /v2/systemone noul
+        responses.append(
+            httpx.Response(
+                200,
+                json={"model": "sarvam-prism", "answers": {"dismiss": {"type": "noul", "noul": 0.89}}},
+            )
+        )
+        assert await gate.classify("abhi ke liye band karo") == "dismiss"
+        assert seen_paths[-1] == "/v2/systemone"
+        assert seen_payloads[-1]["model"] == "sarvam-prism"
+        assert seen_payloads[-1]["questions"]["dismiss"]["type"] == "noul"
+
+        # Below-threshold noul returns "none"
+        responses.append(
+            httpx.Response(
+                200,
+                json={"model": "sarvam-prism", "answers": {"dismiss": {"type": "noul", "noul": 0.12}}},
+            )
+        )
+        assert await gate.classify("aaj mausam kaisa hai") == "none"
+
+        # Approve/deny during pending approval via /v2/systemone choice
+        responses.append(
+            httpx.Response(
+                200,
+                json={
+                    "model": "sarvam-prism",
+                    "answers": {
+                        "intent": {
+                            "type": "choice",
+                            "choice": "approve",
+                            "confidence": 0.92,
+                            "probabilities": {"approve": 0.94, "deny": 0.02, "dismiss": 0.01, "none": 0.03},
+                        }
+                    },
+                },
+            )
+        )
+        assert await gate.classify("haan bilkul chalao", pending_approval=True) == "approve"
+        assert seen_payloads[-1]["questions"]["intent"]["type"] == "choice"
+
+        responses.append(
+            httpx.Response(
+                200,
+                json={
+                    "model": "sarvam-prism",
+                    "answers": {
+                        "intent": {
+                            "type": "choice",
+                            "choice": "deny",
+                            "confidence": 0.90,
+                            "probabilities": {"approve": 0.02, "deny": 0.91, "dismiss": 0.02, "none": 0.05},
+                        }
+                    },
+                },
+            )
+        )
+        assert await gate.classify("vendaam niruthu", pending_approval=True) == "deny"
+
+        # Chat-completions fallback response still supported; approve suppressed outside pending_approval
+        responses.append(
+            httpx.Response(200, json={"choices": [{"message": {"content": "approve"}}]})
+        )
+        assert await gate.classify("haan", pending_approval=False) == "none"
+
+        # Upstream HTTP error degrades gracefully to "none"
+        responses.append(httpx.Response(503, text="Service unavailable"))
+        assert await gate.classify("stop", pending_approval=False) == "none"
+
+        # Long conversational utterance (> 16 words) bypasses Prism
+        count_before = len(seen_payloads)
+        long_msg = " ".join(["word"] * 20)
+        assert await gate.classify(long_msg) == "none"
+        assert len(seen_payloads) == count_before
+
+        await client.aclose()
+
+    asyncio.run(_run())

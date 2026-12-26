@@ -1,0 +1,40 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.local.yaml
+
+# OS noise
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+dist/
+build/
+
+# Node / Electron
+overlay/node_modules/
+overlay/dist/
+overlay/dist-electron/
+overlay/release/
+*.log
+
+# Model weights & transient outputs
+*.tflite
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.bin
+outputs/
+tmp/
+*.tmp

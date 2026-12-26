@@ -1,0 +1,40 @@
+# Conversational Bengali / Benglish voice profile (Sarvam Bulbul v3 — Rohan)
+id: sarvam_bengali
+display_name: "Rohan — Bengali / Benglish (বাংলা)"
+engine: sarvam_bulbul
+language: bn-IN
+description: "Expressive Bengali and Benglish conversational voice powered by Sarvam Bulbul v3"
+speed: 1.0
+
+model: "bulbul:v3"
+speaker: "rohan"
+default_language: "bn-IN"
+pace: 1.0
+loudness: 1.0
+temperature: 0.6
+
+speakers_by_language:
+  bn-IN: "rohan"
+  en-IN: "rohan"
+
+styles:
+  warm:
+    speaker: "rohan"
+    pace: 0.96
+    temperature: 0.65
+  casual:
+    speaker: "rohan"
+    pace: 1.02
+    temperature: 0.68
+  playful:
+    speaker: "rohan"
+    pace: 1.06
+    temperature: 0.75
+  thoughtful:
+    speaker: "rohan"
+    pace: 0.92
+    temperature: 0.45
+  formal:
+    speaker: "rohan"
+    pace: 0.95
+    temperature: 0.35

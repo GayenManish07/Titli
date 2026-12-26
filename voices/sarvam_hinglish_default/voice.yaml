@@ -1,0 +1,88 @@
+# Active default Pan-Indian code-mixed voice profile (Sarvam Bulbul v4 Flash + Bulbul v3 routing).
+# Dynamically switches persona and model across all 11 Bulbul Indian languages and spoken styles.
+id: sarvam_hinglish_default
+display_name: "Sarvam Pan-India (Hinglish & 11 Languages)"
+engine: sarvam_bulbul
+language: hi-IN
+description: "Adaptive Pan-Indian code-mixed voice auto-routing across all 11 Sarvam Bulbul languages and expressive styles"
+speed: 1.0
+
+model: "bulbul:v4-flash"
+speaker: "shubh_enhi_ads"
+default_language: "hi-IN"
+pace: 1.0
+loudness: 1.0
+temperature: 0.6
+
+# Dynamic language routing across all 11 Bulbul TTS languages
+speakers_by_language:
+  hi-IN:
+    model: "bulbul:v4-flash"
+    speaker: "shubh_enhi_ads"
+  en-IN:
+    model: "bulbul:v4-flash"
+    speaker: "simran_en_customer"
+  ta-IN:
+    model: "bulbul:v3"
+    speaker: "kavya"
+  bn-IN:
+    model: "bulbul:v3"
+    speaker: "rohan"
+  mr-IN:
+    model: "bulbul:v3"
+    speaker: "aditya"
+  te-IN:
+    model: "bulbul:v3"
+    speaker: "priya"
+  kn-IN:
+    model: "bulbul:v3"
+    speaker: "ritu"
+  ml-IN:
+    model: "bulbul:v3"
+    speaker: "neha"
+  gu-IN:
+    model: "bulbul:v3"
+    speaker: "shubh"
+  pa-IN:
+    model: "bulbul:v3"
+    speaker: "rahul"
+  od-IN:
+    model: "bulbul:v3"
+    speaker: "pooja"
+
+# Expressive tone tags emitted by Sarvam 105B ([warm], [casual], [playful], [thoughtful], [formal])
+styles:
+  warm:
+    pace: 0.96
+    loudness: 1.02
+    temperature: 0.65
+    speakers_by_language:
+      hi-IN:
+        model: "bulbul:v3"
+        speaker: "ritu"
+      en-IN:
+        model: "bulbul:v4-flash"
+        speaker: "simran_en_customer"
+  casual:
+    pace: 1.02
+    loudness: 1.0
+    temperature: 0.65
+  playful:
+    pace: 1.06
+    loudness: 1.05
+    temperature: 0.78
+  thoughtful:
+    pace: 0.92
+    loudness: 0.98
+    temperature: 0.45
+  formal:
+    pace: 0.95
+    loudness: 1.0
+    temperature: 0.35
+    speakers_by_language:
+      en-IN:
+        model: "bulbul:v4-flash"
+        speaker: "simran_en_customer"
+      hi-IN:
+        model: "bulbul:v3"
+        speaker: "shubh"
