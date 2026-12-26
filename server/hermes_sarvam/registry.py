@@ -135,8 +135,9 @@ class ModuleRegistry:
         """Discover and initialize active engines and voice profiles."""
         self.discover_all()
 
-        # 1. Load TTS engines referenced by active config or discovered voices
+        # 1. Load TTS engines referenced by active config, configured engines map, or discovered voices
         needed_tts = {self.active_tts_name}
+        needed_tts.update((self.config.tts.get("engines") or {}).keys())
         needed_tts.update(v.engine for v in self.voices.values())
         for eng_name in sorted(needed_tts):
             eng = self.tts_engines.get(eng_name)
@@ -192,17 +193,41 @@ class ModuleRegistry:
                 except Exception as exc:
                     logger.debug("Unload error for %s: %s", getattr(mod, "name", mod), exc)
 
+    async def ensure_tts_loaded(self, engine_name: str) -> TTSModule:
+        """Ensure a registered TTS engine is loaded and synced with its owned voices."""
+        eng = self.tts_engines.get(engine_name)
+        if eng is None:
+            raise KeyError(f"Unknown TTS engine {engine_name!r}; available: {sorted(self.tts_engines)}")
+        owned = {vid: v for vid, v in self.voices.items() if v.engine == engine_name}
+        if not eng.is_ready():
+            cfg = self._build_engine_config(self.config.tts, engine_name)
+            cfg["_default_voice"] = self.active_voice_id
+            await eng.load(cfg, owned)
+        else:
+            await eng.reload_voices(owned)
+        return eng
+
     async def reload_voices(self) -> dict[str, VoiceProfile]:
-        """Hot-rescan ``voices/`` and notify loaded TTS engines."""
+        """Hot-rescan ``voices/`` and notify (or lazily load) TTS engines."""
         self.voices = discover_voices(self.config.voices_dir)
+        referenced_engines = {v.engine for v in self.voices.values()}
         for eng_name, eng in self.tts_engines.items():
             owned = {vid: v for vid, v in self.voices.items() if v.engine == eng_name}
             try:
-                await eng.reload_voices(owned)
+                if eng_name in referenced_engines and not eng.is_ready():
+                    cfg = self._build_engine_config(self.config.tts, eng_name)
+                    cfg["_default_voice"] = self.active_voice_id
+                    await eng.load(cfg, owned)
+                else:
+                    await eng.reload_voices(owned)
             except Exception as exc:
                 logger.warning("Engine %r voice reload failed: %s", eng_name, exc)
         if self.active_voice_id not in self.voices and self.voices:
-            self.active_voice_id = next(iter(self.voices))
+            fallback_id = self.config.default_voice
+            self.active_voice_id = fallback_id if fallback_id in self.voices else next(iter(self.voices))
+        if active_v := self.voices.get(self.active_voice_id):
+            if active_v.engine in self.tts_engines:
+                self.active_tts_name = active_v.engine
         return self.voices
 
     def resolve_tts(self, voice_id: str | None = None) -> tuple[TTSModule, VoiceProfile]:
@@ -252,8 +277,11 @@ class ModuleRegistry:
     def set_active_voice(self, voice_id: str) -> VoiceProfile:
         if voice_id not in self.voices:
             raise KeyError(f"Unknown voice {voice_id!r}; available: {sorted(self.voices)}")
+        voice = self.voices[voice_id]
         self.active_voice_id = voice_id
-        return self.voices[voice_id]
+        if voice.engine in self.tts_engines:
+            self.active_tts_name = voice.engine
+        return voice
 
     async def switch_tts(self, engine_name: str) -> None:
         if engine_name not in self.tts_engines:

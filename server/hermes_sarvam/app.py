@@ -1,4 +1,4 @@
-"""FastAPI application factory and Uvicorn entrypoint for Hermes Sarvam Voice Hub."""
+"""FastAPI application factory and Uvicorn entrypoint for Titli (तितली) — Sarvam AI Pan-Indian Voice Hub."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def create_app(
     registry: ModuleRegistry | None = None,
     skip_startup_load: bool = False,
 ) -> FastAPI:
-    """Create and wire the Hermes Sarvam Voice Hub FastAPI application."""
+    """Create and wire the Titli (तितली) — Sarvam AI Pan-Indian Voice Hub FastAPI application."""
     cfg = config or load_hub_config()
     reg = registry or ModuleRegistry(cfg)
 
@@ -45,9 +45,9 @@ def create_app(
                 await reg.shutdown()
 
     app = FastAPI(
-        title="Hermes Sarvam Voice Hub",
+        title="Titli (तितली) — Sarvam AI Pan-Indian Voice Hub",
         version="0.1.0",
-        description="Zero-GPU Sarvam AI multilingual Voice Hub & desktop agent orchestrator.",
+        description="Titli (तितली): Zero-GPU Sarvam AI Pan-Indian multilingual Voice Hub & desktop agent orchestrator.",
         lifespan=lifespan,
     )
     app.state.config = cfg
@@ -87,7 +87,7 @@ def create_app(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run Hermes Sarvam Voice Hub server.")
+    parser = argparse.ArgumentParser(description="Run Titli (तितली) — Sarvam AI Pan-Indian Voice Hub server.")
     parser.add_argument("--config", default=None, help="Path to config.yaml")
     parser.add_argument("--host", default=None, help="Bind host override")
     parser.add_argument("--port", type=int, default=None, help="Bind port override")

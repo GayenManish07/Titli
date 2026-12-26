@@ -20,6 +20,12 @@ export interface PickedDocumentFile {
   bytes: Uint8Array
 }
 
+export interface PickedAudioFile {
+  name: string
+  mimeType: string
+  bytes: Uint8Array
+}
+
 export interface TraySyncState {
   visible: boolean
   mode: string
@@ -43,9 +49,11 @@ export interface OrbBridgeAPI {
   setInteractive: (interactive: boolean) => void
   showOverlay: () => void
   hideOverlay: () => void
+  focusWindow: () => void
   dragBy: (dx: number, dy: number) => void
   syncTrayState: (state: TraySyncState) => void
   pickDocument: () => Promise<PickedDocumentFile | null>
+  pickAudio: () => Promise<PickedAudioFile | null>
   getPathForFile: (file: File) => string
   onCommand: (handler: (cmd: { type: string; value?: unknown }) => void) => () => void
 }

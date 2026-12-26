@@ -42,10 +42,25 @@ from .vad import BargeInDetector, SarvamPrismIntentGate, UtteranceVAD, matches_c
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+_ACTIVE_SESSIONS: set["VoiceSessionOrchestrator"] = set()
+
 _LEADING_STYLE_TAG_RE = re.compile(r"^\s*\[([a-zA-Z0-9_-]{2,24})\]\s*")
 _DEFAULT_STYLE_TAGS = frozenset(
     {"playful", "casual", "thoughtful", "formal", "warm", "cheerful", "calm", "excited", "friendly"}
 )
+
+
+async def broadcast_voices_reloaded(registry: ModuleRegistry) -> None:
+    """Broadcast updated voice roster to all connected WebSocket sessions sharing ``registry``."""
+    payload = {
+        "type": "voices_reloaded",
+        "active_voice": registry.active_voice_id,
+        "voices": [v.to_public_dict() for v in registry.voices.values()],
+    }
+    sessions = [s for s in list(_ACTIVE_SESSIONS) if s.registry is registry and not s._closed]
+    if not sessions:
+        return
+    await asyncio.gather(*(s.send_json(payload) for s in sessions), return_exceptions=True)
 
 
 class VoiceSessionOrchestrator:
@@ -152,6 +167,7 @@ class VoiceSessionOrchestrator:
         await self.send_json({"type": "state", "state": state, **extra})
 
     async def run(self) -> None:
+        _ACTIVE_SESSIONS.add(self)
         active_voice_id = self.registry.active_voice_id
         try:
             _, active_voice = self.registry.resolve_tts()
@@ -197,6 +213,7 @@ class VoiceSessionOrchestrator:
             logger.debug("WS /ws/voice loop closed: %s", exc)
         finally:
             self._closed = True
+            _ACTIVE_SESSIONS.discard(self)
             idle_task.cancel()
             await self._cancel_active_turn(notify_audio_clear=False)
             await self.prism_gate.close()
@@ -274,19 +291,25 @@ class VoiceSessionOrchestrator:
             if not done_turn or done_turn == self._playback_turn_id:
                 self._playback_done_event.set()
         elif ctype == "reload_voices":
-            voices = await self.registry.reload_voices()
-            await self.send_json(
-                {
-                    "type": "voices_reloaded",
-                    "active_voice": self.registry.active_voice_id,
-                    "voices": [v.to_public_dict() for v in voices.values()],
-                }
-            )
+            await self.registry.reload_voices()
+            await broadcast_voices_reloaded(self.registry)
         elif ctype == "set_voice":
             vid = str(data.get("voice") or "").strip()
             try:
+                if vid and vid not in self.registry.voices:
+                    await self.registry.reload_voices()
                 voice = self.registry.set_active_voice(vid)
-                await self.send_json({"type": "voice_changed", "active_voice": voice.id})
+                if voice.engine in self.registry.tts_engines:
+                    with contextlib.suppress(Exception):
+                        await self.registry.ensure_tts_loaded(voice.engine)
+                await self.send_json(
+                    {
+                        "type": "voice_changed",
+                        "active_voice": voice.id,
+                        "engine": voice.engine,
+                        "voice": voice.to_public_dict(),
+                    }
+                )
             except KeyError as exc:
                 await self.send_json({"type": "error", "message": str(exc)})
         elif ctype == "set_language":
@@ -686,6 +709,9 @@ class VoiceSessionOrchestrator:
             nonlocal audio_started, tts_ttfa_ms, pcm_bytes_sent, audio_sample_rate, turn_style
             try:
                 engine, voice = self.registry.resolve_tts()
+                if not engine.is_ready() and voice.engine in self.registry.tts_engines:
+                    with contextlib.suppress(Exception):
+                        engine = await self.registry.ensure_tts_loaded(voice.engine)
             except Exception as exc:
                 logger.exception("TTS resolution failed: %s", exc)
                 await self.send_json({"type": "error", "message": f"TTS unavailable: {exc}"})
@@ -733,6 +759,7 @@ class VoiceSessionOrchestrator:
                                     "sample_rate": engine.sample_rate,
                                     "channels": engine.channels,
                                     "voice": voice.id,
+                                    "engine": engine.name,
                                     "language": language_code,
                                     "style": turn_style,
                                 }

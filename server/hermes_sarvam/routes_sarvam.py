@@ -1,27 +1,34 @@
 """Sarvam AI utility endpoints: Translation (Mayura / Sarvam-Translate),
-Document Intelligence (Sarvam Vision /doc-ai/v1/job/parse), and Key Status.
+Document Intelligence (Sarvam Vision /doc-ai/v1/job/parse),
+Instant Voice Cloning (/voices, /voices/create, /voices/delete), and Key Status.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import re
+import shutil
 import time
 from pathlib import Path
 from typing import Any
 
 import httpx
+import yaml
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 
 from .config import HubConfig, is_placeholder_key, normalize_language_code
+from .registry import ModuleRegistry
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _ALLOWED_DOC_EXTENSIONS = frozenset({".pdf", ".png", ".jpg", ".jpeg", ".webp", ".zip"})
+_ALLOWED_AUDIO_EXTENSIONS = frozenset({".wav", ".mp3", ".m4a", ".ogg", ".flac", ".webm", ".aac", ".opus"})
 _TERMINAL_OK_STATES = frozenset({"completed", "succeeded", "done", "partially_completed", "success"})
 _TERMINAL_ERR_STATES = frozenset({"failed", "error", "cancelled", "canceled"})
+_SLUG_INVALID_RE = re.compile(r"[^a-z0-9]+")
 
 
 class TranslateRequest(BaseModel):
@@ -293,7 +300,8 @@ async def sarvam_status(request: Request) -> dict[str, Any]:
         "models": {
             "stt": str(stt_cfg.get("model") or "saaras:v4"),
             "tts": str(tts_cfg.get("model") or "bulbul:v4-flash"),
-            "chat": str(chat_cfg.get("model") or "sarvam-105b"),
+            "voice_clone": "sarvam-voice-clone",
+            "chat": str(chat_cfg.get("model") or "sarvam-105b-conversations"),
             "prism": str(cfg.sarvam.get("prism_model") or "sarvam-prism"),
             "translate": str(cfg.sarvam.get("translate_model") or "mayura:v1"),
             "vision": "sarvam-vision",
@@ -377,3 +385,553 @@ async def sarvam_doc_parse(
     except Exception as exc:
         logger.exception("Sarvam Vision doc-parse failed: %s", exc)
         raise HTTPException(status_code=500, detail=f"Document parse failed: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Sarvam Instant Voice Cloning helpers & endpoints
+# ---------------------------------------------------------------------------
+
+
+def _parse_bool_flag(raw: Any, *, default: bool = True) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return default
+    s = str(raw).strip().lower()
+    if s in ("1", "true", "yes", "on", "y"):
+        return True
+    if s in ("0", "false", "no", "off", "n"):
+        return False
+    return default
+
+
+def _unwrap_sarvam_data(payload: Any) -> Any:
+    """Unwrap Sarvam ``{"status": "success", "data": ...}`` envelopes cleanly."""
+    if isinstance(payload, dict) and isinstance(payload.get("data"), (dict, list)):
+        return payload["data"]
+    return payload
+
+
+def _slugify_clone_name(name: str, voice_id: str) -> str:
+    raw_slug = _SLUG_INVALID_RE.sub("_", (name or "").lower()).strip("_")[:32]
+    vid_slug = _SLUG_INVALID_RE.sub("", (voice_id or "").lower())[:12]
+    if raw_slug:
+        return raw_slug
+    if vid_slug:
+        return vid_slug
+    return "voice"
+
+
+def _resolve_clone_profile_id(
+    voices_dir: Path,
+    *,
+    name: str,
+    voice_id: str,
+    existing_by_voice_id: dict[str, str],
+) -> str:
+    if voice_id in existing_by_voice_id:
+        return existing_by_voice_id[voice_id]
+
+    base_slug = _slugify_clone_name(name, voice_id)
+    candidate = f"clone_{base_slug}"
+    cand_dir = voices_dir / candidate
+    if not cand_dir.exists():
+        return candidate
+
+    # Check if existing dir already belongs to this voice_id
+    manifest = cand_dir / "voice.yaml"
+    if manifest.is_file():
+        try:
+            loaded = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+            params = loaded.get("params") if isinstance(loaded, dict) else {}
+            existing_vid = (params or {}).get("voice_id") or (loaded.get("voice_id") if isinstance(loaded, dict) else "")
+            if str(existing_vid or "").strip() == voice_id:
+                return candidate
+        except Exception:
+            pass
+
+    suffix = _SLUG_INVALID_RE.sub("", (voice_id or "").lower())[:8] or str(int(time.time()))[-6:]
+    return f"clone_{base_slug}_{suffix}"
+
+
+def _write_clone_voice_manifest(
+    voices_dir: Path,
+    *,
+    profile_id: str,
+    display_name: str,
+    voice_id: str,
+    language: str,
+    reference_text: str = "",
+    background_noise_removed: bool | None = None,
+) -> Path:
+    """Write ``voices/clone_<slug>/voice.yaml`` safely inside ``voices_dir``."""
+    root = voices_dir.resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    if not profile_id.startswith("clone_"):
+        raise ValueError(f"Refusing to write non-clone voice profile id: {profile_id!r}")
+    target_dir = (root / profile_id).resolve()
+    if target_dir.parent != root:
+        raise ValueError(f"Unsafe clone profile directory path: {profile_id!r}")
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    ref_snippet = (reference_text or "").strip()
+    if ref_snippet:
+        desc = f"Sarvam Instant Cloned Voice ({language}). Reference: {ref_snippet[:180]}"
+    else:
+        desc = f"Sarvam Instant Cloned Voice ({language})."
+
+    params: dict[str, Any] = {
+        "voice_id": voice_id,
+        "source": "sarvam_clone_api",
+    }
+    if ref_snippet:
+        params["reference_text"] = ref_snippet
+    if background_noise_removed is not None:
+        params["background_noise_removed"] = bool(background_noise_removed)
+
+    manifest_data: dict[str, Any] = {
+        "id": profile_id,
+        "display_name": display_name.strip() or profile_id,
+        "engine": "sarvam_clone",
+        "enabled": True,
+        "language": language,
+        "description": desc,
+        "speed": 1.0,
+        "params": params,
+    }
+    manifest_path = target_dir / "voice.yaml"
+    manifest_path.write_text(
+        yaml.safe_dump(manifest_data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    return manifest_path
+
+
+def _index_local_clone_profiles(voices_dir: Path) -> dict[str, str]:
+    """Return ``{sarvam_voice_id: profile_id}`` for all local ``voices/clone_*`` directories."""
+    mapping: dict[str, str] = {}
+    if not voices_dir.is_dir():
+        return mapping
+    for entry in sorted(voices_dir.iterdir()):
+        if not entry.is_dir() or not entry.name.startswith("clone_"):
+            continue
+        manifest = entry / "voice.yaml"
+        if not manifest.is_file():
+            continue
+        try:
+            loaded = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+            if not isinstance(loaded, dict):
+                continue
+            params = loaded.get("params") if isinstance(loaded.get("params"), dict) else {}
+            vid = str(params.get("voice_id") or loaded.get("voice_id") or "").strip()
+            pid = str(loaded.get("id") or entry.name).strip()
+            if vid:
+                mapping[vid] = pid
+        except Exception:
+            continue
+    return mapping
+
+
+async def list_sarvam_cloned_voices(
+    *,
+    api_key: str,
+    base_url: str = "https://api.sarvam.ai",
+    limit: int = 50,
+    timeout_s: float = 30.0,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Fetch saved cloned voices from ``GET https://api.sarvam.ai/voices?limit=50``."""
+    if is_placeholder_key(api_key):
+        raise PermissionError(
+            "SARVAM_API_KEY is not configured. Set SARVAM_API_KEY in .env to list Sarvam cloned voices."
+        )
+
+    url = f"{base_url.rstrip('/')}/voices"
+    headers = {"api-subscription-key": api_key}
+    owns_client = client is None
+    http_client = client or httpx.AsyncClient(timeout=timeout_s)
+    try:
+        resp = await http_client.get(url, headers=headers, params={"limit": limit})
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"Sarvam voices list returned HTTP {resp.status_code}: {resp.text[:300]}"
+            )
+        payload = resp.json()
+        unwrapped = _unwrap_sarvam_data(payload)
+        if isinstance(unwrapped, list):
+            voices = unwrapped
+            total = len(voices)
+        elif isinstance(unwrapped, dict):
+            raw_voices = unwrapped.get("voices")
+            voices = raw_voices if isinstance(raw_voices, list) else []
+            total = int(unwrapped.get("total", len(voices)))
+        else:
+            voices = []
+            total = 0
+        return {"voices": voices, "total": total}
+    finally:
+        if owns_client:
+            await http_client.aclose()
+
+
+async def create_sarvam_cloned_voice(
+    *,
+    raw_bytes: bytes,
+    filename: str,
+    name: str,
+    language: str = "hi-IN",
+    remove_background_noise: bool = True,
+    content_type: str = "audio/wav",
+    api_key: str,
+    base_url: str = "https://api.sarvam.ai",
+    timeout_s: float = 60.0,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Create a Sarvam saved cloned voice via ``POST https://api.sarvam.ai/voices/create``."""
+    if is_placeholder_key(api_key):
+        raise PermissionError(
+            "SARVAM_API_KEY is not configured. Set SARVAM_API_KEY in .env to clone a voice."
+        )
+    if not raw_bytes:
+        raise ValueError("Uploaded audio sample is empty")
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValueError("Voice name must be non-empty")
+
+    ext = Path(filename or "sample.wav").suffix.lower()
+    if ext and ext not in _ALLOWED_AUDIO_EXTENSIONS:
+        raise ValueError(
+            f"Unsupported audio extension {ext!r}. Allowed: {sorted(_ALLOWED_AUDIO_EXTENSIONS)}"
+        )
+
+    lang = normalize_language_code(language or "hi-IN")
+    if lang == "unknown":
+        lang = "hi-IN"
+
+    url = f"{base_url.rstrip('/')}/voices/create"
+    headers = {"api-subscription-key": api_key}
+    files = {"file": (filename or "sample.wav", raw_bytes, content_type or "audio/wav")}
+    form_data = {
+        "name": clean_name,
+        "language": lang,
+        "remove_background_noise": "true" if remove_background_noise else "false",
+    }
+
+    owns_client = client is None
+    http_client = client or httpx.AsyncClient(timeout=timeout_s)
+    try:
+        resp = await http_client.post(url, headers=headers, files=files, data=form_data)
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"Sarvam voice clone create returned HTTP {resp.status_code}: {resp.text[:300]}"
+            )
+        payload = resp.json()
+        unwrapped = _unwrap_sarvam_data(payload)
+        if not isinstance(unwrapped, dict):
+            raise RuntimeError("Unexpected Sarvam /voices/create response format")
+
+        voice_id = str(unwrapped.get("voice_id") or unwrapped.get("id") or "").strip()
+        if not voice_id:
+            raise RuntimeError("Sarvam /voices/create response did not include voice_id")
+
+        return {
+            "voice_id": voice_id,
+            "name": str(unwrapped.get("name") or clean_name).strip(),
+            "language": normalize_language_code(str(unwrapped.get("language") or lang)),
+            "reference_text": str(unwrapped.get("reference_text") or "").strip(),
+            "background_noise_removed": bool(
+                unwrapped.get("background_noise_removed", remove_background_noise)
+            ),
+        }
+    finally:
+        if owns_client:
+            await http_client.aclose()
+
+
+async def delete_sarvam_cloned_voice(
+    *,
+    voice_id: str,
+    api_key: str,
+    base_url: str = "https://api.sarvam.ai",
+    timeout_s: float = 30.0,
+    client: httpx.AsyncClient | None = None,
+) -> None:
+    """Delete a saved Sarvam cloned voice via ``DELETE https://api.sarvam.ai/voices/delete/{voice_id}``."""
+    if is_placeholder_key(api_key):
+        raise PermissionError(
+            "SARVAM_API_KEY is not configured. Set SARVAM_API_KEY in .env to delete a Sarvam cloned voice."
+        )
+    vid = (voice_id or "").strip()
+    if not vid:
+        raise ValueError("voice_id must be non-empty")
+
+    url = f"{base_url.rstrip('/')}/voices/delete/{vid}"
+    headers = {"api-subscription-key": api_key}
+    owns_client = client is None
+    http_client = client or httpx.AsyncClient(timeout=timeout_s)
+    try:
+        resp = await http_client.delete(url, headers=headers)
+        if resp.status_code >= 400 and resp.status_code != 404:
+            raise RuntimeError(
+                f"Sarvam voice delete returned HTTP {resp.status_code}: {resp.text[:300]}"
+            )
+    finally:
+        if owns_client:
+            await http_client.aclose()
+
+
+@router.get("/v1/sarvam/voices/clones")
+async def list_cloned_voices_route(request: Request, limit: int = 50) -> dict[str, Any]:
+    """List Sarvam saved cloned voices alongside local ``sarvam_clone`` voice profiles."""
+    cfg: HubConfig = request.app.state.config
+    reg: ModuleRegistry = request.app.state.registry
+    injected_client = getattr(request.app.state, "sarvam_http_client", None)
+
+    try:
+        remote = await list_sarvam_cloned_voices(
+            api_key=cfg.sarvam_api_key,
+            base_url=cfg.sarvam_base_url,
+            limit=max(1, min(200, int(limit))),
+            client=injected_client,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Listing Sarvam cloned voices failed: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Failed to list cloned voices: {exc}") from exc
+
+    local_profiles = [
+        {
+            **v.to_public_dict(),
+            "voice_id": str(v.params.get("voice_id") or ""),
+            "reference_text": str(v.params.get("reference_text") or ""),
+        }
+        for v in reg.voices.values()
+        if v.engine == "sarvam_clone"
+    ]
+    return {
+        "ok": True,
+        "voices": remote["voices"],
+        "remote_voices": remote["voices"],
+        "local_profiles": local_profiles,
+        "total": remote["total"],
+        "active_voice": reg.active_voice_id,
+    }
+
+
+@router.post("/v1/sarvam/voices/clone")
+async def clone_voice_route(
+    request: Request,
+    file: UploadFile = File(...),
+    name: str = Form(...),
+    language: str = Form(default="hi-IN"),
+    remove_background_noise: str = Form(default="true"),
+    activate: str = Form(default="true"),
+) -> dict[str, Any]:
+    """Upload a 10-15s audio clip to Sarvam Instant Voice Cloning, save a local voice profile, and optionally activate it."""
+    cfg: HubConfig = request.app.state.config
+    reg: ModuleRegistry = request.app.state.registry
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded audio sample is empty")
+
+    rm_noise = _parse_bool_flag(remove_background_noise, default=True)
+    should_activate = _parse_bool_flag(activate, default=True)
+    injected_client = getattr(request.app.state, "sarvam_http_client", None)
+
+    try:
+        created = await create_sarvam_cloned_voice(
+            raw_bytes=raw_bytes,
+            filename=file.filename or "sample.wav",
+            name=name,
+            language=language,
+            remove_background_noise=rm_noise,
+            content_type=file.content_type or "audio/wav",
+            api_key=cfg.sarvam_api_key,
+            base_url=cfg.sarvam_base_url,
+            client=injected_client,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Sarvam voice clone creation failed: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Voice cloning failed: {exc}") from exc
+
+    existing_map = _index_local_clone_profiles(cfg.voices_dir)
+    profile_id = _resolve_clone_profile_id(
+        cfg.voices_dir,
+        name=created["name"],
+        voice_id=created["voice_id"],
+        existing_by_voice_id=existing_map,
+    )
+    _write_clone_voice_manifest(
+        cfg.voices_dir,
+        profile_id=profile_id,
+        display_name=created["name"],
+        voice_id=created["voice_id"],
+        language=created["language"],
+        reference_text=created["reference_text"],
+        background_noise_removed=created["background_noise_removed"],
+    )
+
+    voices = await reg.reload_voices()
+    if should_activate and profile_id in voices:
+        reg.set_active_voice(profile_id)
+        if "sarvam_clone" in reg.tts_engines:
+            try:
+                await reg.ensure_tts_loaded("sarvam_clone")
+            except Exception as exc:
+                logger.warning("Unable to eagerly load sarvam_clone after clone: %s", exc)
+
+    return {
+        "ok": True,
+        "voice_id": created["voice_id"],
+        "profile_id": profile_id,
+        "display_name": created["name"],
+        "language": created["language"],
+        "reference_text": created["reference_text"],
+        "background_noise_removed": created["background_noise_removed"],
+        "active_voice": reg.active_voice_id,
+        "voices": [v.to_public_dict() for v in voices.values()],
+    }
+
+
+@router.post("/v1/sarvam/voices/sync")
+async def sync_cloned_voices_route(request: Request, limit: int = 50) -> dict[str, Any]:
+    """Fetch remote Sarvam cloned voices and ensure local ``voices/clone_<slug>/voice.yaml`` profiles exist."""
+    cfg: HubConfig = request.app.state.config
+    reg: ModuleRegistry = request.app.state.registry
+    injected_client = getattr(request.app.state, "sarvam_http_client", None)
+
+    try:
+        remote = await list_sarvam_cloned_voices(
+            api_key=cfg.sarvam_api_key,
+            base_url=cfg.sarvam_base_url,
+            limit=max(1, min(200, int(limit))),
+            client=injected_client,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Sarvam voice sync failed: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Voice sync failed: {exc}") from exc
+
+    existing_map = _index_local_clone_profiles(cfg.voices_dir)
+    synced_profiles: list[str] = []
+    for item in remote["voices"]:
+        if not isinstance(item, dict):
+            continue
+        vid = str(item.get("voice_id") or item.get("id") or "").strip()
+        if not vid:
+            continue
+        display = str(item.get("name") or item.get("display_name") or vid).strip()
+        raw_lang = str(item.get("language") or item.get("language_code") or "hi-IN").strip()
+        lang = normalize_language_code(raw_lang)
+        if lang == "unknown":
+            lang = "hi-IN"
+        ref_text = str(item.get("reference_text") or "").strip()
+        bg_removed = item.get("background_noise_removed")
+
+        profile_id = _resolve_clone_profile_id(
+            cfg.voices_dir,
+            name=display,
+            voice_id=vid,
+            existing_by_voice_id=existing_map,
+        )
+        existing_map[vid] = profile_id
+        _write_clone_voice_manifest(
+            cfg.voices_dir,
+            profile_id=profile_id,
+            display_name=display,
+            voice_id=vid,
+            language=lang,
+            reference_text=ref_text,
+            background_noise_removed=bool(bg_removed) if bg_removed is not None else None,
+        )
+        synced_profiles.append(profile_id)
+
+    voices = await reg.reload_voices()
+    return {
+        "ok": True,
+        "synced": len(synced_profiles),
+        "synced_profiles": synced_profiles,
+        "total": remote["total"],
+        "active_voice": reg.active_voice_id,
+        "voices": [v.to_public_dict() for v in voices.values()],
+    }
+
+
+@router.delete("/v1/sarvam/voices/clones/{voice_id}")
+async def delete_cloned_voice_route(voice_id: str, request: Request) -> dict[str, Any]:
+    """Delete a Sarvam cloned voice remotely and remove matching local ``voices/clone_*`` directory."""
+    cfg: HubConfig = request.app.state.config
+    reg: ModuleRegistry = request.app.state.registry
+    vid = (voice_id or "").strip()
+    if not vid:
+        raise HTTPException(status_code=400, detail="voice_id must be non-empty")
+
+    injected_client = getattr(request.app.state, "sarvam_http_client", None)
+    try:
+        await delete_sarvam_cloned_voice(
+            voice_id=vid,
+            api_key=cfg.sarvam_api_key,
+            base_url=cfg.sarvam_base_url,
+            client=injected_client,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Sarvam voice delete failed: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Voice delete failed: {exc}") from exc
+
+    root = cfg.voices_dir.resolve()
+    deleted_profiles: list[str] = []
+    if root.is_dir():
+        for entry in sorted(root.iterdir()):
+            if not entry.is_dir() or not entry.name.startswith("clone_"):
+                continue
+            resolved_entry = entry.resolve()
+            if resolved_entry.parent != root:
+                continue
+            manifest = resolved_entry / "voice.yaml"
+            if not manifest.is_file():
+                continue
+            try:
+                loaded = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
+                if not isinstance(loaded, dict):
+                    continue
+                params = loaded.get("params") if isinstance(loaded.get("params"), dict) else {}
+                local_vid = str(params.get("voice_id") or loaded.get("voice_id") or "").strip()
+                if local_vid == vid:
+                    pid = str(loaded.get("id") or entry.name).strip()
+                    shutil.rmtree(resolved_entry)
+                    deleted_profiles.append(pid)
+            except Exception as exc:
+                logger.warning("Failed to inspect/delete clone dir %s: %s", resolved_entry, exc)
+
+    voices = await reg.reload_voices()
+    if reg.active_voice_id in deleted_profiles or reg.active_voice_id not in voices:
+        if cfg.default_voice in voices:
+            reg.set_active_voice(cfg.default_voice)
+        elif voices:
+            reg.set_active_voice(next(iter(voices)))
+
+    return {
+        "ok": True,
+        "deleted_voice_id": vid,
+        "deleted_profiles": deleted_profiles,
+        "active_voice": reg.active_voice_id,
+        "voices": [v.to_public_dict() for v in voices.values()],
+    }

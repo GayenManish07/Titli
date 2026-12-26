@@ -40,6 +40,25 @@ export interface DocParseResult {
   raw?: Record<string, unknown>
 }
 
+export interface CloneVoiceResult {
+  ok: boolean
+  voice_id: string
+  profile_id: string
+  display_name: string
+  language: string
+  reference_text?: string
+  background_noise_removed?: boolean
+  active_voice?: string
+  voices?: OrbVoiceItem[]
+}
+
+export interface SyncClonesResult {
+  ok: boolean
+  synced: number
+  total: number
+  voices: OrbVoiceItem[]
+}
+
 export interface VoiceClientCallbacks {
   onConnected: (connected: boolean) => void
   onReady: (info: ReadyInfo) => void
@@ -75,15 +94,46 @@ function extractLangField(msg: Record<string, unknown>): string {
   return typeof raw === 'string' ? raw.trim() : ''
 }
 
+function writeAscii(view: DataView, offset: number, text: string): void {
+  for (let i = 0; i < text.length; i++) {
+    view.setUint8(offset + i, text.charCodeAt(i))
+  }
+}
+
+/** Encode raw mono 16-bit little-endian PCM buffers into a standard RIFF/WAVE Blob. */
+export function encodePcm16ToWavBlob(frames: ArrayBuffer[], sampleRate = 16000): Blob {
+  let dataBytes = 0
+  for (const buf of frames) {
+    dataBytes += buf.byteLength
+  }
+  const header = new ArrayBuffer(44)
+  const view = new DataView(header)
+  writeAscii(view, 0, 'RIFF')
+  view.setUint32(4, 36 + dataBytes, true)
+  writeAscii(view, 8, 'WAVE')
+  writeAscii(view, 12, 'fmt ')
+  view.setUint32(16, 16, true) // PCM format chunk size
+  view.setUint16(20, 1, true) // PCM audio format
+  view.setUint16(22, 1, true) // 1 channel (mono)
+  view.setUint32(24, sampleRate, true)
+  view.setUint32(28, sampleRate * 2, true) // byte rate
+  view.setUint16(32, 2, true) // block align
+  view.setUint16(34, 16, true) // bits per sample
+  writeAscii(view, 36, 'data')
+  view.setUint32(40, dataBytes, true)
+  return new Blob([header, ...frames], { type: 'audio/wav' })
+}
+
 /**
- * Full-duplex audio + WebSocket client talking directly to Hermes Sarvam Voice Hub (/ws/voice).
+ * Full-duplex audio + WebSocket client talking directly to Titli Voice Hub (/ws/voice).
  *
  * - Connects independently of browser AudioContext autoplay suspension (resumes on gesture)
  * - Passes optional VOICE_HUB_API_KEY via Sec-WebSocket-Protocol (never in query strings)
  * - Prefers physical Microphone Array over 3.5mm crosstalk jacks (`pickBestMicDevice`)
  * - Streams 16 kHz anti-aliased mono PCM via zero-gain pull AudioWorklet
- * - Plays 24 kHz Bulbul PCM gaplessly with `pendingPcm` queue & `audio_playback_done` drain ack
- * - Supports live Sarvam language detection/switching, agent backend switching, and Sarvam Vision doc-parse
+ * - Plays 24 kHz Bulbul / Cloned Voice PCM gaplessly with `pendingPcm` queue & `audio_playback_done` drain ack
+ * - Supports live Sarvam language detection/switching, agent switching, Sarvam Vision doc-parse,
+ *   and in-browser 16 kHz WAV mic capture for Sarvam Instant Voice Cloning
  * - Cleans up cleanly under React 19 StrictMode double-mount
  */
 export class VoiceClient {
@@ -100,6 +150,17 @@ export class VoiceClient {
   private activeMicLabel = ''
   private micInitSeq = 0
   private deviceChangeBound: () => void
+
+  // In-browser 16 kHz WAV capture for Sarvam Instant Voice Cloning (mutes WS uplink while active)
+  private cloneRec: {
+    active: boolean
+    targetBytes: number
+    recordedBytes: number
+    frames: ArrayBuffer[]
+    onProgress?: (elapsedSec: number, rms: number) => void
+    resolve: (blob: Blob) => void
+    reject: (err: Error) => void
+  } | null = null
 
   private playCtx: AudioContext | null = null
   private playerNode: AudioWorkletNode | null = null
@@ -160,6 +221,7 @@ export class VoiceClient {
 
   dispose(): void {
     this.disposed = true
+    this.cancelCloneRecording()
     this.playerInitSeq++
     this.playerReady = false
     this.pendingPcm.length = 0
@@ -250,10 +312,13 @@ export class VoiceClient {
           void this.initPlayer(readySr)
         }
         const rawAgents = Array.isArray(msg.agents)
-          ? msg.agents.map((a) => (typeof a === 'string' ? a : String((a as { id?: string })?.id || ''))).filter(Boolean)
+          ? msg.agents
+              .map((a) => (typeof a === 'string' ? a : String((a as { id?: string })?.id || '')))
+              .filter(Boolean)
           : ['sarvam_chat', 'hermes_runs']
         const activeAgent = String(msg.active_agent || msg.agent || 'sarvam_chat')
-        const activeLanguage = String(msg.active_language || msg.language || 'unknown').trim() || 'unknown'
+        const activeLanguage =
+          String(msg.active_language || msg.language || 'unknown').trim() || 'unknown'
         const sarvamConfigured =
           msg.sarvam_configured === undefined ? true : Boolean(msg.sarvam_configured)
 
@@ -419,6 +484,151 @@ export class VoiceClient {
   }
 
   /**
+   * Capture clean 16 kHz mono WAV audio directly from the active Microphone Array worklet
+   * for Sarvam Instant Voice Cloning while temporarily pausing WS mic uplink.
+   */
+  async startCloneRecording(
+    durationSec = 12,
+    onProgress?: (elapsedSec: number, rms: number) => void,
+  ): Promise<Blob> {
+    this.cancelCloneRecording()
+    if (!this.micCtx || !this.micNode) {
+      await this.initMic(this.activeMicId, Boolean(this.activeMicId))
+    }
+    if (this.micCtx?.state === 'suspended') {
+      await this.micCtx.resume().catch(() => undefined)
+    }
+    if (!this.micNode) {
+      throw new Error('Microphone is not available for recording.')
+    }
+
+    const clampedSec = Math.max(3, Math.min(20, durationSec))
+    const targetBytes = Math.round(clampedSec * 16000 * 2)
+
+    return new Promise<Blob>((resolve, reject) => {
+      this.cloneRec = {
+        active: true,
+        targetBytes,
+        recordedBytes: 0,
+        frames: [],
+        onProgress,
+        resolve,
+        reject,
+      }
+    })
+  }
+
+  /** Finish an active voice-clone recording early and return the encoded 16 kHz WAV Blob. */
+  stopCloneRecording(): void {
+    const rec = this.cloneRec
+    if (!rec || !rec.active) return
+    this.cloneRec = null
+    rec.active = false
+    if (rec.recordedBytes < 32000) {
+      rec.reject(new Error('Recording too short — speak for at least 2–12 seconds.'))
+      return
+    }
+    rec.resolve(encodePcm16ToWavBlob(rec.frames, 16000))
+  }
+
+  /** Abort an active voice-clone recording without returning a Blob. */
+  cancelCloneRecording(): void {
+    const rec = this.cloneRec
+    if (!rec) return
+    this.cloneRec = null
+    rec.active = false
+    rec.reject(new Error('Recording cancelled'))
+  }
+
+  private authHeaders(): Record<string, string> {
+    const headers: Record<string, string> = {}
+    if (this.apiKey) {
+      headers.Authorization = `Bearer ${this.apiKey}`
+    }
+    return headers
+  }
+
+  private async parseJsonError(resp: Response, fallback: string): Promise<string> {
+    const contentType = resp.headers.get('content-type') || ''
+    if (contentType.includes('application/json')) {
+      const body = (await resp.json().catch(() => ({}))) as Record<string, unknown>
+      return (
+        (typeof body.detail === 'string' && body.detail) ||
+        (typeof body.error === 'string' && body.error) ||
+        (typeof body.message === 'string' && body.message) ||
+        `${fallback} (HTTP ${resp.status})`
+      )
+    }
+    const txt = (await resp.text().catch(() => '')).trim()
+    return txt || `${fallback} (HTTP ${resp.status})`
+  }
+
+  /**
+   * Upload a recorded or dropped audio sample to `POST /v1/sarvam/voices/clone`
+   * to create and optionally activate a Sarvam Instant Cloned Voice.
+   */
+  async cloneVoice(params: {
+    file: Blob
+    filename: string
+    name: string
+    language: string
+    removeBackgroundNoise?: boolean
+    activate?: boolean
+  }): Promise<CloneVoiceResult> {
+    const form = new FormData()
+    form.append('file', params.file, params.filename)
+    form.append('name', params.name.trim())
+    const targetLang =
+      params.language && params.language !== 'unknown' ? params.language : 'hi-IN'
+    form.append('language', targetLang)
+    form.append('remove_background_noise', params.removeBackgroundNoise === false ? 'false' : 'true')
+    form.append('activate', params.activate === false ? 'false' : 'true')
+
+    const resp = await fetch(`${this.httpBase}/v1/sarvam/voices/clone`, {
+      method: 'POST',
+      headers: this.authHeaders(),
+      body: form,
+    })
+
+    if (!resp.ok) {
+      throw new Error(await this.parseJsonError(resp, 'Voice cloning failed'))
+    }
+
+    const body = (await resp.json()) as Record<string, unknown>
+    return {
+      ok: body.ok !== false,
+      voice_id: String(body.voice_id || ''),
+      profile_id: String(body.profile_id || body.active_voice || ''),
+      display_name: String(body.display_name || params.name),
+      language: String(body.language || targetLang),
+      reference_text: typeof body.reference_text === 'string' ? body.reference_text : undefined,
+      background_noise_removed: Boolean(body.background_noise_removed),
+      active_voice: typeof body.active_voice === 'string' ? body.active_voice : undefined,
+      voices: Array.isArray(body.voices) ? (body.voices as OrbVoiceItem[]) : undefined,
+    }
+  }
+
+  /** Fetch & sync remote Sarvam saved cloned voices into local `voices/clone_*` profiles. */
+  async syncClonedVoices(): Promise<SyncClonesResult> {
+    const resp = await fetch(`${this.httpBase}/v1/sarvam/voices/sync`, {
+      method: 'POST',
+      headers: this.authHeaders(),
+    })
+
+    if (!resp.ok) {
+      throw new Error(await this.parseJsonError(resp, 'Failed to sync Sarvam cloned voices'))
+    }
+
+    const body = (await resp.json()) as Record<string, unknown>
+    return {
+      ok: body.ok !== false,
+      synced: Number(body.synced || 0),
+      total: Number(body.total || 0),
+      voices: Array.isArray(body.voices) ? (body.voices as OrbVoiceItem[]) : [],
+    }
+  }
+
+  /**
    * Upload a dropped PDF/PNG/JPG to Voice Hub `POST /v1/sarvam/doc-parse` (Sarvam Vision)
    * and return the extracted markdown/text so the active voice agent can explain it out loud.
    */
@@ -433,35 +643,17 @@ export class VoiceClient {
     form.append('language', targetLang)
     form.append('output_format', 'md')
 
-    const headers: Record<string, string> = {}
-    if (this.apiKey) {
-      headers.Authorization = `Bearer ${this.apiKey}`
-    }
-
     const resp = await fetch(`${this.httpBase}/v1/sarvam/doc-parse`, {
       method: 'POST',
-      headers,
+      headers: this.authHeaders(),
       body: form,
     })
 
-    const contentType = resp.headers.get('content-type') || ''
-    let body: Record<string, unknown> = {}
-    if (contentType.includes('application/json')) {
-      body = (await resp.json().catch(() => ({}))) as Record<string, unknown>
-    } else {
-      const txt = await resp.text().catch(() => '')
-      body = { detail: txt }
-    }
-
     if (!resp.ok) {
-      const detail =
-        (typeof body.detail === 'string' && body.detail) ||
-        (typeof body.error === 'string' && body.error) ||
-        (typeof body.message === 'string' && body.message) ||
-        `Document parse failed (HTTP ${resp.status})`
-      throw new Error(detail)
+      throw new Error(await this.parseJsonError(resp, 'Document parse failed'))
     }
 
+    const body = (await resp.json().catch(() => ({}))) as Record<string, unknown>
     const text = String(
       body.markdown || body.text || body.content || body.extracted_text || '',
     ).trim()
@@ -531,7 +723,9 @@ export class VoiceClient {
     if (micArray) return micArray
 
     // Otherwise prefer external USB / dedicated headset mics over generic Realtek jack input
-    const dedicated = pool.find((d) => /usb|blue|yeti|rode|shure|hyperx|fifine|headset/i.test(d.label))
+    const dedicated = pool.find((d) =>
+      /usb|blue|yeti|rode|shure|hyperx|fifine|headset/i.test(d.label),
+    )
     if (dedicated) return dedicated
 
     return pool[0]
@@ -553,11 +747,10 @@ export class VoiceClient {
       this.sendControl({ type: 'reload_voices' })
       return []
     }
-    const headers: Record<string, string> = {}
-    if (this.apiKey) {
-      headers.Authorization = `Bearer ${this.apiKey}`
-    }
-    const resp = await fetch(`${this.httpBase}/v1/voices/reload`, { method: 'POST', headers })
+    const resp = await fetch(`${this.httpBase}/v1/voices/reload`, {
+      method: 'POST',
+      headers: this.authHeaders(),
+    })
     if (!resp.ok) {
       throw new Error(`Voice reload failed (HTTP ${resp.status})`)
     }
@@ -688,7 +881,24 @@ export class VoiceClient {
     })
     this.micNode = node
     node.port.onmessage = (ev: MessageEvent<{ pcm: ArrayBuffer; rms: number }>) => {
-      this.micLevel = Math.min(1, ev.data.rms * 6.0)
+      const scaledRms = Math.min(1, ev.data.rms * 6.0)
+      this.micLevel = scaledRms
+
+      // When recording a Voice Clone sample, capture PCM locally & pause WS uplink
+      if (this.cloneRec?.active) {
+        const rec = this.cloneRec
+        rec.frames.push(ev.data.pcm)
+        rec.recordedBytes += ev.data.pcm.byteLength
+        const elapsedSec = rec.recordedBytes / (16000 * 2)
+        rec.onProgress?.(elapsedSec, scaledRms)
+        if (rec.recordedBytes >= rec.targetBytes) {
+          this.cloneRec = null
+          rec.active = false
+          rec.resolve(encodePcm16ToWavBlob(rec.frames, 16000))
+        }
+        return
+      }
+
       if (this.ws && this.ws.readyState === WebSocket.OPEN && this.ws.bufferedAmount < 65536) {
         this.ws.send(ev.data.pcm)
       }

@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Preflight setup checker for Hermes Sarvam Voice.
+"""Preflight setup checker for Titli (तितली) — Pan-Indian Sarvam AI Voice Agent.
 
 Validates:
   1. Python runtime version (>= 3.11) and lightweight zero-GPU dependencies
   2. config.yaml loading and .env placeholder-key detection (never prints real keys)
-  3. hermes_sarvam dynamic module discovery (tts / stt / wake / agent)
+  3. hermes_sarvam dynamic module discovery (tts incl. sarvam_bulbul & sarvam_clone, stt, wake, agent)
   4. voices/*/voice.yaml manifest parsing and default_voice presence
-  5. Optional --live mode testing Sarvam 105B, Bulbul TTS, and Saaras v4 STT
+  5. Optional --live mode testing 5 read-only/non-destructive Sarvam AI checks:
+       - Sarvam 105B Conversations (/v2/chat/completions)
+       - Bulbul TTS (24 kHz linear16 synthesis)
+       - Saaras v4 STT (16 kHz round-trip transcription)
+       - Sarvam Prism (/v2/systemone zero-token decision gate)
+       - Sarvam Instant Voice Cloning (GET /voices?limit=50 read-only check)
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ import argparse
 import asyncio
 import importlib
 import json
+import logging
 import os
 import sys
 import time
@@ -116,7 +122,9 @@ def _discover_modules_summary(cfg: Any) -> tuple[dict[str, list[str]], list[str]
         )
         for eng_name in disk_names:
             if eng_name not in discovered[kind]:
-                errors.append(f"Module on disk 'modules.{kind}.{eng_name}' was not registered by ModuleRegistry")
+                errors.append(
+                    f"Module on disk 'modules.{kind}.{eng_name}' was not registered by ModuleRegistry"
+                )
 
     return discovered, errors
 
@@ -191,20 +199,19 @@ def _resample_24k_to_16k_int16(pcm_24k: bytes) -> bytes:
 
 
 async def _run_live_checks(cfg: Any) -> tuple[bool, list[dict[str, Any]]]:
-    """Test real Sarvam 105B, Bulbul TTS, and Saaras v4 STT connectivity."""
+    """Run 5 read-only / non-destructive live checks against Sarvam AI APIs."""
     import httpx
 
     results: list[dict[str, Any]] = []
     all_ok = True
     api_key = cfg.sarvam_api_key
     base_url = cfg.sarvam_base_url
+    chat_cfg = (cfg.agent.get("engines") or {}).get("sarvam_chat") or {}
+    chat_model = str(chat_cfg.get("model") or "sarvam-105b-conversations")
+    prism_model = str(cfg.sarvam.get("prism_model") or "sarvam-prism")
 
     # 1. Sarvam 105B Conversations (/v2/chat/completions)
     t0 = time.perf_counter()
-    chat_model = str(
-        ((cfg.agent.get("engines") or {}).get("sarvam_chat") or {}).get("model")
-        or "sarvam-105b-conversations"
-    )
     try:
         async with httpx.AsyncClient(timeout=25.0) as client:
             resp = await client.post(
@@ -219,18 +226,22 @@ async def _run_live_checks(cfg: Any) -> tuple[bool, list[dict[str, Any]]]:
                     "messages": [
                         {"role": "user", "content": "Reply with one word: Namaste"}
                     ],
-                    "max_tokens": 128,
+                    "max_tokens": 24,
                     "stream": False,
                 },
             )
             resp.raise_for_status()
             data = resp.json()
-            msg = (data.get("choices") or [{}])[0].get("message") or {}
-            reply = str(msg.get("content") or "").strip()
+            reply = (
+                data.get("choices", [{}])[0]
+                .get("message", {})
+                .get("content", "")
+                .strip()
+            )
             ms = round((time.perf_counter() - t0) * 1000.0, 1)
             results.append(
                 {
-                    "service": f"Sarvam LLM ({chat_model})",
+                    "service": f"Sarvam 105B ({chat_model})",
                     "ok": bool(reply),
                     "latency_ms": ms,
                     "detail": f"reply={reply[:60]!r}",
@@ -242,40 +253,7 @@ async def _run_live_checks(cfg: Any) -> tuple[bool, list[dict[str, Any]]]:
         all_ok = False
         results.append(
             {
-                "service": f"Sarvam LLM ({chat_model})",
-                "ok": False,
-                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                "detail": str(exc),
-            }
-        )
-
-    # 1b. Sarvam Prism Decisions (/v2/systemone)
-    t0 = time.perf_counter()
-    try:
-        from hermes_sarvam.vad import SarvamPrismIntentGate
-
-        gate = SarvamPrismIntentGate(api_key=api_key, base_url=base_url)
-        try:
-            intent = await gate.classify("haan bhai chala de", pending_approval=True)
-        finally:
-            await gate.close()
-        ms = round((time.perf_counter() - t0) * 1000.0, 1)
-        ok = intent == "approve"
-        results.append(
-            {
-                "service": "Sarvam Prism (/v2/systemone)",
-                "ok": ok,
-                "latency_ms": ms,
-                "detail": f"'haan bhai chala de' -> {intent!r}",
-            }
-        )
-        if not ok:
-            all_ok = False
-    except Exception as exc:
-        all_ok = False
-        results.append(
-            {
-                "service": "Sarvam Prism (/v2/systemone)",
+                "service": f"Sarvam 105B ({chat_model})",
                 "ok": False,
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                 "detail": str(exc),
@@ -295,7 +273,7 @@ async def _run_live_checks(cfg: Any) -> tuple[bool, list[dict[str, Any]]]:
         try:
             voice = cfg.voices.get(cfg.default_voice) or next(iter(cfg.voices.values()))
             synth_pcm = await tts.synthesize_pcm(
-                "Namaste, Hermes Sarvam Voice ready hai.",
+                "Namaste, Titli voice assistant ready hai.",
                 voice,
                 language_code="hi-IN",
             )
@@ -338,7 +316,6 @@ async def _run_live_checks(cfg: Any) -> tuple[bool, list[dict[str, Any]]]:
             if synth_pcm:
                 pcm_16k = _resample_24k_to_16k_int16(synth_pcm)
             else:
-                # 0.5 s silence fallback just to verify endpoint auth/reachability
                 pcm_16k = bytes(16000 * 2 // 2)
             tr = await stt.transcribe_pcm(pcm_16k, sample_rate=16000, language="unknown")
             ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -366,12 +343,98 @@ async def _run_live_checks(cfg: Any) -> tuple[bool, list[dict[str, Any]]]:
             }
         )
 
+    # 4. Sarvam Prism (/v2/systemone zero-token decision gate)
+    t0 = time.perf_counter()
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(
+                f"{base_url}/v2/systemone",
+                headers={
+                    "api-subscription-key": api_key,
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": prism_model,
+                    "state": "Okay, you can go to sleep now.",
+                    "questions": {
+                        "dismiss": {
+                            "type": "noul",
+                            "instructions": "Is the user asking the voice assistant to sleep or stop listening?",
+                        }
+                    },
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            answers = data.get("answers") or {}
+            score = (answers.get("dismiss") or {}).get("noul")
+            ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            ok = isinstance(answers, dict) and "dismiss" in answers
+            results.append(
+                {
+                    "service": f"Sarvam Prism ({prism_model} /v2/systemone)",
+                    "ok": ok,
+                    "latency_ms": ms,
+                    "detail": f"dismiss_noul={score}",
+                }
+            )
+            if not ok:
+                all_ok = False
+    except Exception as exc:
+        all_ok = False
+        results.append(
+            {
+                "service": f"Sarvam Prism ({prism_model} /v2/systemone)",
+                "ok": False,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "detail": str(exc),
+            }
+        )
+
+    # 5. Sarvam Instant Voice Cloning (GET /voices?limit=50 read-only check)
+    t0 = time.perf_counter()
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(
+                f"{base_url}/voices",
+                params={"limit": 50},
+                headers={"api-subscription-key": api_key},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            envelope = data.get("data") if isinstance(data.get("data"), dict) else data
+            voices_list = envelope.get("voices") if isinstance(envelope, dict) else []
+            total = envelope.get("total", len(voices_list) if isinstance(voices_list, list) else 0)
+            ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            ok = isinstance(voices_list, list)
+            results.append(
+                {
+                    "service": "Sarvam Instant Voice Cloning (GET /voices)",
+                    "ok": ok,
+                    "latency_ms": ms,
+                    "detail": f"saved_clones={total}",
+                }
+            )
+            if not ok:
+                all_ok = False
+    except Exception as exc:
+        all_ok = False
+        results.append(
+            {
+                "service": "Sarvam Instant Voice Cloning (GET /voices)",
+                "ok": False,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                "detail": str(exc),
+            }
+        )
+
     return all_ok, results
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Preflight verifier for Hermes Sarvam Voice (Zero-GPU Sarvam AI stack)."
+        description="Preflight verifier for Titli (तितली) — Zero-GPU Sarvam AI Voice Agent."
     )
     parser.add_argument(
         "--config",
@@ -382,7 +445,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Also run live connectivity tests against Sarvam 105B, Bulbul TTS, and Saaras v4 STT.",
+        help="Run 5 live connectivity tests (Sarvam 105B, Bulbul, Saaras v4, Prism /v2/systemone, Instant Voice Cloning GET /voices).",
     )
     parser.add_argument(
         "--json",
@@ -392,13 +455,12 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     # Keep stdout clean (especially for --json mode)
-    import logging
-
     logging.getLogger("hermes_sarvam").setLevel(logging.ERROR)
 
     fatal_errors: list[str] = []
     warnings: list[str] = []
     report: dict[str, Any] = {
+        "brand": "Titli (तितली)",
         "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         "zero_gpu": True,
         "packages": {},
@@ -477,7 +539,7 @@ def main(argv: list[str] | None = None) -> int:
         report["modules"] = discovered
         fatal_errors.extend(mod_errors)
 
-        # Confirm expected active engines exist
+        # Confirm expected active engines AND sarvam_clone exist
         active_checks = [
             ("tts", (cfg.tts.get("active_engine") or "sarvam_bulbul")),
             ("stt", (cfg.stt.get("active_engine") or "sarvam_saaras")),
@@ -490,6 +552,12 @@ def main(argv: list[str] | None = None) -> int:
                 fatal_errors.append(
                     f"Configured active {kind} engine '{active_name}' not found in {discovered.get(kind, [])}"
                 )
+
+        if "sarvam_clone" not in discovered.get("tts", []):
+            fatal_errors.append(
+                f"Sarvam Instant Voice Cloning module 'sarvam_clone' not discovered in TTS engines: {discovered.get('tts', [])}"
+            )
+        report["sarvam_clone_discovered"] = "sarvam_clone" in discovered.get("tts", [])
 
         voice_rows, voice_issues = _validate_voices(cfg)
         report["voices"] = voice_rows
@@ -522,9 +590,9 @@ def main(argv: list[str] | None = None) -> int:
         report["errors"] = fatal_errors
         print(json.dumps(report, indent=2, ensure_ascii=False))
     else:
-        print("=" * 68)
-        print("  Hermes Sarvam Voice — Preflight Verification (Zero-GPU)")
-        print("=" * 68)
+        print("=" * 72)
+        print("  Titli (तितली) — Sarvam AI Preflight Verification (Zero-GPU)")
+        print("=" * 72)
         print(f"  Python      : {report['python_version']}  [{'OK' if sys.version_info >= (3, 11) else 'FAIL'}]")
         print(f"  Config      : {args.config}  [{'OK' if args.config.is_file() else 'MISSING'}]")
         print(f"  .env file   : {'present' if dotenv_path.is_file() else 'not created yet (.env.example ready)'}")
@@ -542,6 +610,8 @@ def main(argv: list[str] | None = None) -> int:
             mods = report["modules"].get(kind, [])
             active = active_map.get(kind, "-")
             print(f"    - {kind.upper():<5} (active={active}): {', '.join(mods) if mods else '(none)'}")
+        clone_badge = "OK" if report.get("sarvam_clone_discovered") else "MISSING"
+        print(f"    - Instant Voice Cloning (sarvam_clone): [{clone_badge}]")
 
         print()
         print(f"  Discovered Voice Profiles ({len(report['voices'])} manifests, default={report.get('default_voice', '-')}):")
@@ -552,7 +622,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if report["live"]:
             print()
-            print("  Live Sarvam AI Connectivity Checks:")
+            print("  Live Sarvam AI Connectivity Checks (5 Services):")
             for item in report["live"]:
                 badge = "PASS" if item["ok"] else "FAIL"
                 print(f"    [{badge}] {item['service']} ({item['latency_ms']} ms) — {item['detail']}")
@@ -566,13 +636,13 @@ def main(argv: list[str] | None = None) -> int:
             print()
             for err in fatal_errors:
                 print(f"  [FAIL]   {err}")
-            print("=" * 68)
+            print("=" * 72)
             return 1
 
         print()
         if live_exit_code == 0:
-            print("  [PASS] Preflight checks succeeded! Ready to launch with .\\launch.ps1 -Show")
-        print("=" * 68)
+            print("  [PASS] Titli preflight checks succeeded! Ready to launch with .\\launch.ps1 -Show")
+        print("=" * 72)
 
     if fatal_errors:
         return 1

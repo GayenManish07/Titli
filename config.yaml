@@ -1,4 +1,4 @@
-# Hermes Sarvam Voice Hub Configuration
+# Titli (तितली) — Sarvam AI Pan-Indian Voice Hub Configuration
 # Zero-GPU, Sarvam AI-powered pan-Indian multilingual desktop voice agent.
 
 server:
@@ -53,6 +53,15 @@ tts:
       temperature: 0.6
       min_buffer_size: 50
       use_websocket: true
+      timeout_s: 30.0
+    sarvam_clone:
+      api_key: "${SARVAM_API_KEY:-your_sarvam_api_key_here}"
+      base_url: "https://api.sarvam.ai"
+      ws_url: "wss://api.sarvam.ai/voices/clone/ws"
+      sample_rate: 24000
+      transport: "ws"
+      fallback_http_stream: true
+      fallback_rest: true
       timeout_s: 30.0
 
 # ---------------------------------------------------------------------------

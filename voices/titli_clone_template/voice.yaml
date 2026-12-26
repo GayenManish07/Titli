@@ -1,0 +1,24 @@
+# Declarative template for a Titli (तितली) Sarvam Instant Voice Cloning profile.
+#
+# To use manually:
+#   1. Copy this folder to voices/clone_<your_name>/
+#   2. Set `enabled: true`
+#   3. Provide EITHER a saved Sarvam `voice_id` (from POST /v1/sarvam/voices/clone
+#      or POST /v1/sarvam/voices/sync) OR a local 10-15s `ref_audio` file — NEVER both!
+#
+# Or clone a voice in one click directly from the Titli desktop tray or CLI:
+#   python scripts/demo_cli.py clone-voice sample_12s.wav --name "My Voice" --lang hi-IN
+
+enabled: false
+id: titli_clone_template
+display_name: "Titli Cloned Voice Template"
+engine: sarvam_clone
+language: hi-IN
+description: "Declarative template for a Titli (तितली) Sarvam Instant Cloned voice profile"
+speed: 1.0
+
+# Option A (recommended): Saved Sarvam cloned voice ID (fast WS synthesis, zero upload overhead)
+voice_id: "your_cloned_voice_id_here"
+
+# Option B (zero-shot per request): Remove `voice_id` above and uncomment `ref_audio` below
+# ref_audio: "./reference_12s.wav"

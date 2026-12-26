@@ -2,7 +2,7 @@
   "name": "hermes-sarvam-voice-overlay",
   "version": "0.1.0",
   "private": true,
-  "description": "Floating transparent WebGL2 Siri/Gemini Butterfly, Star & Orb desktop overlay for Hermes Sarvam Voice",
+  "description": "Floating transparent WebGL2 Butterfly, Star & Orb desktop overlay for Titli (तितली) — powered by Sarvam AI",
   "main": "dist-electron/main.cjs",
   "scripts": {
     "dev:renderer": "vite --host 127.0.0.1 --port 5175",

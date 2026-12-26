@@ -1,4 +1,4 @@
-"""Hermes Agent TTSProvider plugin bridging directly to Hermes Sarvam Voice Hub.
+"""Titli (तितली) — Hermes Agent TTSProvider plugin bridging directly to Titli Voice Hub.
 
 Install into Hermes Agent:
     Copy this folder to ``~/.hermes/plugins/hermes_sarvam_voice`` (or run
@@ -7,7 +7,7 @@ Install into Hermes Agent:
 
         tts:
           provider: hermes_sarvam_voice
-          voice: sarvam_hinglish_default
+          voice: sarvam_hinglish_default   # or any Titli Sarvam Instant Cloned voice profile
 
 Uses ONLY the Python standard library (``urllib.request``, ``json``, ``mimetypes``)
 so it runs cleanly inside any Hermes Python venv with zero third-party dependencies
@@ -15,7 +15,7 @@ and full thread-safety for Hermes's concurrent prefetch speaker pipeline.
 
 Also exposes zero-dependency helper functions for Sarvam Mayura translation
 (``translate_indian_text``) and Sarvam Vision document parsing
-(``parse_indian_document``) routed through the local Voice Hub.
+(``parse_indian_document``) routed through the local Titli Voice Hub.
 """
 
 from __future__ import annotations
@@ -122,7 +122,7 @@ class HermesSarvamVoiceTTSProvider(TTSProvider):
 
     @property
     def display_name(self) -> str:
-        return "Hermes Sarvam Voice (Bulbul Pan-Indian TTS)"
+        return "Titli (तितली) — Sarvam AI Pan-Indian TTS & Voice Cloning"
 
     @property
     def voice_compatible(self) -> bool:
@@ -170,11 +170,11 @@ class HermesSarvamVoiceTTSProvider(TTSProvider):
         return {
             "name": self.display_name,
             "badge": "SARVAM AI",
-            "tag": "Pan-Indian TTS",
+            "tag": "Titli Pan-Indian TTS",
             "env_vars": [
                 {
                     "key": "HERMES_VOICE_HUB_URL",
-                    "prompt": "Hermes Sarvam Voice Hub URL (default http://127.0.0.1:8085)",
+                    "prompt": "Titli (तितली) Voice Hub URL (default http://127.0.0.1:8085)",
                     "url": "",
                 },
                 {
@@ -451,7 +451,7 @@ def get_supported_languages(
 
 
 def register(ctx: Any) -> None:
-    """Hermes Agent plugin entry point."""
+    """Hermes Agent plugin entry point for Titli (तितली)."""
     provider = HermesSarvamVoiceTTSProvider(ctx)
     ctx.register_tts_provider(provider)
-    logger.info("Registered Hermes Sarvam Voice TTSProvider (%s)", provider.name)
+    logger.info("Registered Titli (तितली) Sarvam AI TTSProvider (%s)", provider.name)

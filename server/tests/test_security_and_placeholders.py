@@ -46,6 +46,8 @@ def _iter_repo_text_files() -> list[Path]:
     for path in sorted(REPO_ROOT.rglob("*")):
         if any(part in _SKIP_DIRS for part in path.parts):
             continue
+        if any(part.startswith("clone_") for part in path.parts):
+            continue
         if not path.is_file():
             continue
         if path.name in _SKIP_GITIGNORED_FILES:
@@ -98,17 +100,27 @@ def test_env_example_and_configs_use_clean_placeholders() -> None:
     assert "HERMES_API_KEY=your_hermes_api_key_here" in env_text
     assert "VOICE_HUB_API_KEY=your_voice_hub_api_key_here" in env_text
 
-    # 2. .gitignore protects local .env
+    # 2. .gitignore protects local .env and user-created clone_* folders
     gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
     assert ".env" in gitignore
+    assert "voices/clone_*/" in gitignore
 
-    # 3. config.yaml uses clean placeholder defaults
+    # 3. config.yaml uses clean placeholder defaults (including sarvam_clone & live-verified model)
     cfg_raw = yaml.safe_load((REPO_ROOT / "config.yaml").read_text(encoding="utf-8"))
     assert cfg_raw["sarvam"]["api_key"] == "${SARVAM_API_KEY:-your_sarvam_api_key_here}"
     assert cfg_raw["tts"]["engines"]["sarvam_bulbul"]["api_key"] == "${SARVAM_API_KEY:-your_sarvam_api_key_here}"
+    assert cfg_raw["tts"]["engines"]["sarvam_clone"]["api_key"] == "${SARVAM_API_KEY:-your_sarvam_api_key_here}"
     assert cfg_raw["stt"]["engines"]["sarvam_saaras"]["api_key"] == "${SARVAM_API_KEY:-your_sarvam_api_key_here}"
     assert cfg_raw["agent"]["engines"]["sarvam_chat"]["api_key"] == "${SARVAM_API_KEY:-your_sarvam_api_key_here}"
+    assert cfg_raw["agent"]["engines"]["sarvam_chat"]["model"] == "sarvam-105b-conversations"
     assert cfg_raw["agent"]["engines"]["hermes_runs"]["api_key"] == "${HERMES_API_KEY:-your_hermes_api_key_here}"
+
+    # 3b. titli_clone_template voice manifest keeps clean placeholder voice_id
+    tpl_raw = yaml.safe_load(
+        (REPO_ROOT / "voices" / "titli_clone_template" / "voice.yaml").read_text(encoding="utf-8")
+    )
+    assert tpl_raw["enabled"] is False
+    assert is_placeholder_key(tpl_raw["voice_id"]) is True
 
     # 4. hermes_config.sarvam.example.yaml uses clean placeholder defaults
     hermes_ex_path = (

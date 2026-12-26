@@ -1,22 +1,24 @@
 ﻿<#
 .SYNOPSIS
-    All-in-one Zero-GPU launcher for Hermes Sarvam Voice:
+    All-in-one Zero-GPU launcher for Titli (तितली) — Pan-Indian Sarvam AI Voice OS Agent:
       1. Optional Hermes Agent Gateway + API Server (http://127.0.0.1:8642) when -AgentMode hermes_runs
-      2. Hermes Sarvam Voice Hub (FastAPI + Saaras v4 + Bulbul v4 Flash + Sarvam 105B on http://127.0.0.1:8085)
-      3. Floating Electron 35 + WebGL2 Butterfly Desktop Overlay
+      2. Titli Voice Hub (FastAPI + all 7 Sarvam AI products on http://127.0.0.1:8085:
+         Saaras v4, Bulbul v4 Flash, Instant Voice Cloning, Sarvam 105B Conversations,
+         Sarvam Prism /v2/systemone, Sarvam Vision, Mayura / Sarvam Translate)
+      3. Floating Electron 35 + WebGL2 Titli Butterfly Desktop Overlay
 
     Reuses already-running servers if detected, and cleanly tears down only the
     processes started by this launcher when you quit the overlay or press Ctrl+C.
 
 .PARAMETER Show
-    Pop up the floating butterfly visible and listening immediately instead of starting hidden in the tray.
+    Pop up the floating Titli butterfly visible and listening immediately instead of starting hidden in the tray.
 
 .PARAMETER ServerOnly
-    Start only the Voice Hub (and Hermes Gateway if -AgentMode hermes_runs) without launching the overlay.
+    Start only the Titli Voice Hub (and Hermes Gateway if -AgentMode hermes_runs) without launching the overlay.
 
 .PARAMETER AgentMode
     Select the agent backend for this session:
-      - sarvam_chat  (default: standalone Sarvam 105B with built-in Translate & Vision tools, only needs SARVAM_API_KEY)
+      - sarvam_chat  (default: standalone Sarvam 105B Conversations with built-in Translate & Vision tools, only needs SARVAM_API_KEY)
       - hermes_runs  (full Hermes OS Agent with shell/tool execution & voice-gated approvals)
 
 .PARAMETER NoHermes
@@ -104,8 +106,8 @@ $DotEnvExamplePath = Join-Path $RepoRoot ".env.example"
 if (-not (Test-Path $DotEnvPath)) {
     if (Test-Path $DotEnvExamplePath) {
         Copy-Item -Path $DotEnvExamplePath -Destination $DotEnvPath
-        Write-Host "[setup] Created .env from .env.example at $DotEnvPath" -ForegroundColor Yellow
-        Write-Host "        Edit .env and replace SARVAM_API_KEY=your_sarvam_api_key_here with your Sarvam AI key." -ForegroundColor Yellow
+        Write-Host "[Titli setup] Created .env from .env.example at $DotEnvPath" -ForegroundColor Yellow
+        Write-Host "              Edit .env and replace SARVAM_API_KEY=your_sarvam_api_key_here with your Sarvam AI key." -ForegroundColor Yellow
     } else {
         Write-Warning ".env and .env.example not found in $RepoRoot. Continuing with process environment."
     }
@@ -132,7 +134,7 @@ if (Test-PlaceholderValue $env:SARVAM_API_KEY) {
     Write-Host "========================================================================" -ForegroundColor Yellow
     Write-Host "  [WARNING] SARVAM_API_KEY is not configured (still placeholder/unset)  " -ForegroundColor Yellow
     Write-Host "  Edit .env and set: SARVAM_API_KEY=<your key from dashboard.sarvam.ai> " -ForegroundColor Yellow
-    Write-Host "  The server & overlay will still boot in setup-preview mode.           " -ForegroundColor Yellow
+    Write-Host "  Titli server & overlay will still boot in setup-preview mode.         " -ForegroundColor Yellow
     Write-Host "========================================================================" -ForegroundColor Yellow
     Write-Host ""
 }
@@ -144,7 +146,7 @@ if (Test-PlaceholderValue $env:VOICE_HUB_API_KEY) {
     $rng.GetBytes($bytes)
     $rng.Dispose()
     $env:VOICE_HUB_API_KEY = ([System.BitConverter]::ToString($bytes) -replace "-", "").ToLowerInvariant()
-    Write-Host "[auth] Minted ephemeral VOICE_HUB_API_KEY for this local session." -ForegroundColor DarkGray
+    Write-Host "[auth] Minted ephemeral VOICE_HUB_API_KEY for this local Titli session." -ForegroundColor DarkGray
 }
 if ($Browser -and $env:VOICE_HUB_API_KEY) {
     $env:VITE_VOICE_HUB_TOKEN = $env:VOICE_HUB_API_KEY
@@ -200,17 +202,17 @@ try {
             }
         }
     } else {
-        Write-Host "[1/4] Agent mode: $EffectiveAgentMode (Hermes Gateway not required)" -ForegroundColor DarkGray
+        Write-Host "[1/4] Titli Agent mode: $EffectiveAgentMode (Hermes Gateway not required)" -ForegroundColor DarkGray
     }
 
     # ------------------------------------------------------------------
-    # [2/4] Hermes Sarvam Voice Hub (:8085) — Zero-GPU FastAPI Server
+    # [2/4] Titli Voice Hub (:8085) — Zero-GPU FastAPI Server
     # ------------------------------------------------------------------
     $hubHealth = Test-HttpHealth "http://127.0.0.1:8085/health"
     if ($hubHealth -and $hubHealth.ok -eq $true) {
-        Write-Host "[2/4] Voice Hub already running on http://127.0.0.1:8085 (voice: $($hubHealth.active_voice), agent: $($hubHealth.active_agent))" -ForegroundColor Green
+        Write-Host "[2/4] Titli Voice Hub already running on http://127.0.0.1:8085 (voice: $($hubHealth.active_voice), agent: $($hubHealth.active_agent))" -ForegroundColor Green
     } else {
-        Write-Host "[2/4] Starting Hermes Sarvam Voice Hub on http://127.0.0.1:8085 ($PythonExe) ..." -ForegroundColor Cyan
+        Write-Host "[2/4] Starting Titli Voice Hub on http://127.0.0.1:8085 ($PythonExe) ..." -ForegroundColor Cyan
         $ServerProc = Start-Process -FilePath $PythonExe `
             -ArgumentList "-m", "hermes_sarvam.app", "--config", (Join-Path $RepoRoot "config.yaml") `
             -WorkingDirectory $ServerDir `
@@ -221,7 +223,7 @@ try {
     # ------------------------------------------------------------------
     # [3/4] Wait for server(s) to report healthy
     # ------------------------------------------------------------------
-    Write-Host "[3/4] Waiting for Voice Hub to report healthy ..." -ForegroundColor Cyan
+    Write-Host "[3/4] Waiting for Titli Voice Hub to report healthy ..." -ForegroundColor Cyan
     $HermesReady = (-not $StartedHermes)
     $HubReady = (-not $StartedHub)
 
@@ -239,12 +241,12 @@ try {
 
         if (-not $HubReady) {
             if ($ServerProc -and $ServerProc.HasExited) {
-                throw "Voice Hub exited unexpectedly with code $($ServerProc.ExitCode)"
+                throw "Titli Voice Hub exited unexpectedly with code $($ServerProc.ExitCode)"
             }
             $vr = Test-HttpHealth "http://127.0.0.1:8085/health"
             if ($vr -and $vr.ok -eq $true) {
                 $HubReady = $true
-                Write-Host "      Voice Hub ready! Voice: $($vr.active_voice) | Agent: $($vr.active_agent)" -ForegroundColor Green
+                Write-Host "      Titli Voice Hub ready! Voice: $($vr.active_voice) | Agent: $($vr.active_agent)" -ForegroundColor Green
             }
         }
 
@@ -256,7 +258,7 @@ try {
         Write-Warning "Timed out waiting for Hermes API Server on http://127.0.0.1:8642/health (continuing anyway)."
     }
     if (-not $HubReady) {
-        throw "Timed out waiting for Voice Hub on http://127.0.0.1:8085/health"
+        throw "Timed out waiting for Titli Voice Hub on http://127.0.0.1:8085/health"
     }
 
     # Apply explicit -AgentMode via /v1/engines/select if active agent differs
@@ -278,11 +280,11 @@ try {
     }
 
     # ------------------------------------------------------------------
-    # [4/4] Launch Floating Butterfly Overlay (or stay alive in -ServerOnly)
+    # [4/4] Launch Floating Titli Butterfly Overlay (or stay alive in -ServerOnly)
     # ------------------------------------------------------------------
     if ($ServerOnly) {
-        Write-Host "[4/4] Running in -ServerOnly mode on http://127.0.0.1:8085 (agent: $EffectiveAgentMode). Press Ctrl+C to stop." -ForegroundColor Yellow
-        Write-Host "      Tip: Test from another terminal with: python scripts\demo_cli.py" -ForegroundColor Cyan
+        Write-Host "[4/4] Running Titli in -ServerOnly mode on http://127.0.0.1:8085 (agent: $EffectiveAgentMode). Press Ctrl+C to stop." -ForegroundColor Yellow
+        Write-Host "      Tip: Test chat, voice cloning, translate & doc-parse with: python scripts\demo_cli.py" -ForegroundColor Cyan
         if ($ServerProc) {
             Wait-Process -Id $ServerProc.Id
         } elseif ($HermesProc) {
@@ -300,18 +302,18 @@ try {
     }
 
     if ($Browser) {
-        Write-Host "[4/4] Opening browser preview on http://127.0.0.1:5175 ..." -ForegroundColor Cyan
+        Write-Host "[4/4] Opening Titli browser preview on http://127.0.0.1:5175 ..." -ForegroundColor Cyan
         Start-Process "http://127.0.0.1:5175"
         & npm --prefix $OverlayDir run dev:renderer
     } else {
-        Write-Host "[4/4] Launching Floating Butterfly Overlay (press Alt+Space or click tray icon) ..." -ForegroundColor Cyan
+        Write-Host "[4/4] Launching Titli Floating Butterfly Overlay (press Alt+Space or click tray icon) ..." -ForegroundColor Cyan
         # Clear ELECTRON_RUN_AS_NODE in case launched from VS Code / Electron IDE terminals
         Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
         if ($Show) {
             $env:HERMES_VOICE_SHOW = "1"
         }
         if (-not (Test-Path (Join-Path $OverlayDir "dist-electron\main.cjs")) -or -not (Test-Path (Join-Path $OverlayDir "dist\index.html"))) {
-            Write-Host "      Building Electron overlay bundle..." -ForegroundColor Cyan
+            Write-Host "      Building Titli Electron overlay bundle..." -ForegroundColor Cyan
             & npm --prefix $OverlayDir run build
         }
         $ElectronBin = Join-Path $OverlayDir "node_modules\.bin\electron.cmd"
@@ -325,7 +327,7 @@ try {
     }
 } finally {
     if ($StartedHub -and $ServerProc -and -not $ServerProc.HasExited) {
-        Write-Host "Stopping Voice Hub (PID $($ServerProc.Id))..." -ForegroundColor Yellow
+        Write-Host "Stopping Titli Voice Hub (PID $($ServerProc.Id))..." -ForegroundColor Yellow
         Stop-ProcessTree -ProcessId $ServerProc.Id
     }
     if ($StartedHermes -and $HermesProc -and -not $HermesProc.HasExited) {

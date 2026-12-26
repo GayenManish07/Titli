@@ -1,7 +1,7 @@
 name: hermes_sarvam_voice
-version: "0.1.0"
-description: "Zero-GPU Sarvam AI multilingual Indian TTS provider (Bulbul v4 Flash / v3 via Voice Hub) with Mayura translation & Sarvam Vision document parsing helpers"
-author: "hermes-sarvam-voice"
+version: "0.2.0"
+description: "Titli (तितली) — Zero-GPU Sarvam AI multilingual Indian TTS & Instant Voice Cloning provider (Bulbul v4 Flash + Sarvam Clone via Voice Hub) with Mayura translation & Sarvam Vision document parsing helpers"
+author: "Titli (तितली)"
 kind: standalone
 optional_env:
   - HERMES_VOICE_HUB_URL
@@ -11,11 +11,11 @@ config_schema:
   base_url:
     type: string
     default: "http://127.0.0.1:8085"
-    description: "Base URL of the local Hermes Sarvam Voice Hub server"
+    description: "Base URL of the local Titli (तितली) Voice Hub server"
   voice:
     type: string
     default: "sarvam_hinglish_default"
-    description: "Default Sarvam voice profile ID served by Hermes Sarvam Voice Hub"
+    description: "Default Sarvam Bulbul or Instant Cloned voice profile ID served by Titli Voice Hub"
   language_code:
     type: string
     default: "hi-IN"

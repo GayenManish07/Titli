@@ -1,51 +1,55 @@
-# Hermes Sarvam Voice
+# Titli (तितली)
 
-**Zero-GPU, Pan-Indian Full-Duplex Desktop Voice OS Agent — powered by all 6 Sarvam AI products + Hermes Agent.**
+**Zero-GPU, Pan-Indian Full-Duplex Desktop Voice OS Agent — powered by all 7 Sarvam AI products + Hermes Agent.**
 
-> Talk naturally in **Hinglish, Tanglish, Benglish, or any of 22 Indian languages**, drop an Indian invoice or PDF onto a floating **60 fps WebGL2 Butterfly overlay**, interrupt mid-sentence with full-duplex barge-in, and approve real OS commands by voice — all with **0 GB VRAM**, **1 Python venv**, and **1 `SARVAM_API_KEY`**.
+> Talk naturally in **Hinglish, Tanglish, Benglish, or any of 22 Indian languages**, clone any voice in **12 seconds** right from the floating **60 fps WebGL2 Butterfly overlay**, drop an Indian invoice or PDF to hear it explained aloud, interrupt mid-sentence with full-duplex barge-in, and approve real OS commands by voice — all with **0 GB VRAM**, **1 Python venv**, and **1 `SARVAM_API_KEY`**.
+
+Repository: `https://github.com/GayenManish07/Titli.git`
 
 ---
 
-## Why Hermes Sarvam Voice?
+## Why Titli (तितली)?
 
-| Dimension | Local GPU Voice Stack | **Hermes Sarvam Voice** |
+| Dimension | Local GPU Voice Stack | **Titli (तितली) — Sarvam AI Edition** |
 | :--- | :--- | :--- |
 | **GPU / VRAM Required** | 8 GB NVIDIA RTX GPU + CUDA + PyTorch | **0 GB VRAM** — runs on any laptop |
 | **Python Environments** | Multiple isolated conda envs | **1 lightweight Python 3.11+ venv** |
-| **Indian Language Coverage** | 1–3 languages, brittle Hindi/Hinglish STT | **22 STT languages** (Saaras v4 `codemix`) + **11 TTS languages** (Bulbul v4 Flash) |
-| **Code-Mixing & Mid-Turn Switching** | Manual voice swap required | **Auto-detected per turn**, live HUD badge, automatic Bulbul speaker routing |
+| **Indian Language Coverage** | 1–3 languages, brittle Hindi/Hinglish STT | **22 Indian STT languages + EN-IN** (Saaras v4 `codemix`) + **11 TTS languages** (Bulbul v4 Flash) |
+| **Instant Voice Cloning** | Heavy local DiT checkpoints & hours of tuning | **One-click 12s Sarvam Instant Voice Cloning** (record in HUD or drop audio → hot-switch live) |
+| **Code-Mixing & Mid-Turn Switching** | Manual voice swap required | **Auto-detected per turn**, live native-script HUD badge, automatic Bulbul/Clone routing |
 | **Document Understanding** | Not built-in | **Drag-and-drop Sarvam Vision** PDF/image OCR + spoken explanation in your language |
-| **Multilingual Voice Approvals** | Rigid English regex | **Sarvam Prism** semantic intent gate + clickable approval card |
-| **Agent Backend** | Requires external LLM gateway | **Standalone Sarvam 105B** out of the box, 1-click toggle to **Hermes OS Agent** |
+| **Multilingual Voice Approvals** | Rigid English regex | **Sarvam Prism (`/v2/systemone`)** zero-token probability decision gate + approval card |
+| **Agent Backend** | Requires external LLM gateway | **Standalone Sarvam 105B Conversations** out of the box, 1-click toggle to **Hermes OS Agent** |
 
 ---
 
-## Architecture — All 6 Sarvam AI Products in One Full-Duplex Loop
+## Architecture — All 7 Sarvam AI Products in One Full-Duplex Loop
 
 ```mermaid
 flowchart LR
-    subgraph Overlay["Electron 35 + React 19 + WebGL2 Floating Overlay"]
-        Tray["Tray Switcher (11 Languages / Agent / Skins)"]
-        Mic["Auto Mic Array -> 16 kHz AudioWorklet"]
-        Drop["Drag & Drop PDF/Image HUD Pill"]
-        Viz["60 fps WebGL2 Butterfly / Star / Orb + Language Badge"]
+    subgraph Overlay["Titli Floating Overlay (Electron 35 + React 19 + WebGL2)"]
+        Tray["Tray Switcher (11 Languages / Agent / Voices / Clone / Skins)"]
+        Mic["Auto Mic Array -> 16 kHz AudioWorklet + 12s Clone Recorder"]
+        Drop["Smart Drop Pill (PDF/Image -> Vision | Audio -> Instant Clone)"]
+        Viz["60 fps WebGL2 Butterfly / Star / Orb + Live Language Badge"]
         Play["24 kHz PCM Player AudioWorklet + Drain Ack"]
     end
 
-    subgraph Hub["Hermes Sarvam Voice Hub (FastAPI, 127.0.0.1:8085, Zero GPU)"]
+    subgraph Hub["Titli Voice Hub (FastAPI, 127.0.0.1:8085, Zero GPU)"]
         WS["WS /ws/voice (VoiceSessionOrchestrator)"]
         VAD["UtteranceVAD + BargeInDetector"]
         Chunk["Dual-Stage ClauseChunker (Indic Danda + Think Strip)"]
         REST["OpenAI & Sarvam REST (/v1/audio/*, /v1/sarvam/*)"]
     end
 
-    subgraph Sarvam["Sarvam AI Platform (6 Products via Single SARVAM_API_KEY)"]
+    subgraph Sarvam["Sarvam AI Platform (All 7 Products via Single SARVAM_API_KEY)"]
         Saaras["1. Saaras v4 STT (22 Languages, codemix)"]
-        Bulbul["2. Bulbul v4 Flash TTS (24 kHz linear16 WS + 11 Languages)"]
-        S105B["3. Sarvam 105B (/v2/chat/completions + Tool Loop)"]
-        Prism["4. Sarvam Prism (Multilingual Intent Gate)"]
-        Vision["5. Sarvam Vision (/doc-ai/v1/job/parse)"]
-        Mayura["6. Mayura / Sarvam Translate (/translate)"]
+        Bulbul["2. Bulbul v4 Flash / v3 TTS (24 kHz linear16 WS)"]
+        Clone["3. Instant Voice Cloning (/voices/create + /voices/clone/ws)"]
+        S105B["4. Sarvam 105B Conversations (/v2/chat/completions + Tools)"]
+        Prism["5. Sarvam Prism (/v2/systemone Zero-Token Decisions)"]
+        Vision["6. Sarvam Vision (/doc-ai/v1/job/parse)"]
+        Mayura["7. Mayura / Sarvam Translate (/translate)"]
     end
 
     subgraph Hermes["Optional Full OS Agent Mode"]
@@ -62,11 +66,15 @@ flowchart LR
     HRuns -.->|"OpenAI-compatible /v2"| S105B
     S105B -->|"tool call"| Mayura
     S105B -->|"tool call"| Vision
-    Drop -->|"POST /v1/sarvam/doc-parse"| REST --> Vision
+    Drop -->|"PDF/PNG -> POST /v1/sarvam/doc-parse"| REST --> Vision
+    Drop -->|"WAV/MP3 -> POST /v1/sarvam/voices/clone"| REST --> Clone
     REST --> Mayura
-    S105B -->|"SSE token deltas"| Chunk --> Bulbul
+    S105B -->|"SSE token deltas"| Chunk
     HRuns -.->|"SSE token deltas"| Chunk
+    Chunk -->|"default voices"| Bulbul
+    Chunk -->|"cloned voices (sarvam_clone)"| Clone
     Bulbul -->|"binary 24 kHz linear16 PCM"| WS
+    Clone -->|"binary 24 kHz linear16 PCM"| WS
     WS -->|"PCM + language_detected + HUD events"| Play
     Play -->|"60 fps FFT bass/mid/treble"| Viz
     Play -->|"audio_playback_done"| WS
@@ -82,9 +90,10 @@ flowchart LR
 - **Node.js 20+** (only needed for the Electron floating overlay; server & terminal CLI need Python only)
 - A **Sarvam AI API key** from `dashboard.sarvam.ai`
 
-### 1. Install the Lightweight Python Server
+### 1. Clone & Install the Lightweight Python Server
 ```powershell
-cd d:\coding\voice_clone\hermes-sarvam-voice
+git clone https://github.com/GayenManish07/Titli.git
+cd Titli
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -e .\server
@@ -104,21 +113,21 @@ HERMES_API_KEY=your_hermes_api_key_here
 
 ### 3. Run the Preflight Checker
 ```powershell
-# Offline validation (Python, module discovery, voices/*.yaml, placeholder detection)
+# Offline validation (Python, module discovery incl. sarvam_clone, voices/*.yaml, placeholder detection)
 python scripts\verify_sarvam_setup.py
 
-# Live connectivity test (Sarvam 105B + Bulbul TTS + Saaras v4 STT round-trip)
+# Live connectivity test (Sarvam 105B Conversations + Bulbul + Saaras v4 + Prism /v2/systemone + Instant Voice Cloning GET /voices)
 python scripts\verify_sarvam_setup.py --live
 ```
 
-### 4. Launch!
+### 4. Launch Titli!
 
-#### Mode A — Standalone Sarvam 105B Voice Agent (Recommended — 1 Key Only)
+#### Mode A — Standalone Sarvam 105B Conversations Mode (Recommended — 1 Key Only)
 ```powershell
 # Double-click start.bat, OR run from PowerShell:
 .\launch.ps1 -Show
 ```
-Or run headless server + interactive terminal demo client:
+Or run headless server + interactive terminal CLI:
 ```powershell
 # Terminal 1
 .\launch.ps1 -ServerOnly
@@ -139,13 +148,32 @@ python scripts\demo_cli.py
 .\launch.ps1 -Show -AgentMode hermes_runs
 ```
 
-> **First-time Electron build:** `launch.ps1` automatically runs `npm --prefix overlay install` and `npm --prefix overlay run build` if `overlay/node_modules` or `dist-electron/` is missing. Press **`Alt+Space`** (or click the pink butterfly tray icon) anytime to wake or dismiss.
+> **First-time Electron build:** `launch.ps1` automatically runs `npm --prefix overlay install` and `npm --prefix overlay run build` if `overlay/node_modules` or `dist-electron/` is missing. Press **`Alt+Space`** (or click the pink butterfly tray icon) anytime to wake or dismiss Titli.
+
+---
+
+## One-Click Sarvam Instant Voice Cloning (12 Seconds, Zero GPU)
+
+Titli integrates **Sarvam Instant Voice Cloning** directly into both the floating HUD and the CLI:
+1. **In the Electron Overlay:**
+   - Open Tray → **Clone a Voice (Mic / Audio)...**, OR drag-and-drop any `.wav`/`.mp3`/`.m4a`/`.ogg`/`.flac` clip straight onto the floating butterfly!
+   - Record **12 seconds** live from your microphone (with real-time countdown & RMS bar) or pick an audio file, enter a name & language, and click **Clone & Activate**.
+   - Titli calls `POST /v1/sarvam/voices/clone` → Sarvam removes background noise, extracts reference text, saves `voices/clone_<slug>/voice.yaml` (gitignored), and hot-switches Titli's voice to your new `✨` cloned voice with **zero server restart**!
+   - Use Tray → **Sync Sarvam Cloned Voices** anytime to pull saved voices from your Sarvam account.
+2. **In the Terminal CLI:**
+   ```powershell
+   python scripts\demo_cli.py clone-voice sample_12s.wav --name "My Voice" --lang hi-IN
+   python scripts\demo_cli.py list-clones
+   python scripts\demo_cli.py sync-clones
+   python scripts\demo_cli.py speak --voice clone_my_voice --text "Namaste! Main aapki aawaz mein bol rahi hoon." --out cloned.wav
+   python scripts\demo_cli.py delete-clone <voice_id>
+   ```
 
 ---
 
 ## Pan-Indian Language & Voice Matrix
 
-### 11 Bulbul TTS Output Languages (Full Voice + Code-Mix Support)
+### 11 Bulbul TTS Output Languages (Plus Instant Cloned Voices!)
 
 | BCP-47 | Language | Native Script | Code-Mix Ready | Declarative Voice Profile & Persona |
 | :--- | :--- | :--- | :---: | :--- |
@@ -160,53 +188,59 @@ python scripts\demo_cli.py
 | `gu-IN` | Gujarati | ગુજરાતી | Gujlish | Auto-routed via `sarvam_hinglish_default` (Shubh) |
 | `pa-IN` | Punjabi | ਪੰਜਾਬੀ | Punglish | Auto-routed via `sarvam_hinglish_default` (Rahul) |
 | `od-IN` | Odia | ଓଡ଼ିଆ | Odia-EN | Auto-routed via `sarvam_hinglish_default` (Pooja) |
+| *Custom* | **Your Cloned Voice** | **✨ Instant Clone** | **Multilingual** | `voices/clone_<slug>/voice.yaml` (`engine: sarvam_clone`, see `titli_clone_template`) |
 
-### 22 Saaras v4 STT Input Languages (`language_code: "unknown"`, `mode: "codemix"`)
-Saaras v4 automatically detects and transcribes all **11 languages above** plus **11 additional Indian languages**:
+### 22 Scheduled Indian Languages + EN-IN via Saaras v4 STT (`language_code: "unknown"`, `mode: "codemix"`)
+Saaras v4 automatically detects and transcribes all **11 languages above** plus **12 additional Indian languages**:
 - Assamese (`as-IN`), Urdu (`ur-IN`), Nepali (`ne-IN`), Konkani (`kok-IN`), Kashmiri (`ks-IN`), Sindhi (`sd-IN`), Sanskrit (`sa-IN`), Santali (`sat-IN`), Manipuri (`mni-IN`), Bodo (`brx-IN`), Maithili (`mai-IN`), and Dogri (`doi-IN`).
 
-> When you speak in any detected language, Saaras emits `language_code` → the overlay updates the live **Native Script Language Badge** → the agent is instructed to respond in that language → **Bulbul v4 Flash** dynamically selects the matching language & expressive persona from `voices/<id>/voice.yaml`.
+> When you speak in any detected language, Saaras emits `language_code` → Titli's HUD updates the live **Native Script Language Badge** → the agent replies in that language → **Bulbul v4 Flash** (or your active **Sarvam Instant Cloned Voice**) streams `24 kHz linear16` PCM back immediately.
 
 ---
 
 ## 2-Minute Live Hackathon Demo Script
 
-Use this 5-beat flow to showcase all 6 Sarvam AI products in under 120 seconds:
+Showcase all **7 Sarvam AI products** in under 120 seconds:
 
-1. **`0:00 – 0:25` — Code-Mixed Hinglish Voice Turn (Saaras v4 + Sarvam 105B + Bulbul v4 Flash)**
-   - Press `Alt+Space` (or launch `start.bat`) so the translucent **WebGL2 Butterfly** glides into view.
-   - Say: *"Hey, kal subah ka ek short workout plan bana do, ekdum energetic tone mein."*
-   - **Point out to judges:** Zero GPU usage, live `हिन्दी (hi-IN)` badge detected by **Saaras v4 `codemix`**, low-latency first-clause streaming via **Bulbul v4 Flash** (`24 kHz linear16` WebSocket), and 60 fps FFT wingbeat flutter.
+1. **`0:00 – 0:20` — Code-Mixed Hinglish Turn (Saaras v4 + Sarvam 105B Conversations + Bulbul v4 Flash)**
+   - Double-click `start.bat` (or press `Alt+Space`) — Titli's translucent **WebGL2 Butterfly** glides into view.
+   - Say: *"Hey Titli, kal subah ka ek short workout plan bana do, ekdum energetic tone mein."*
+   - **Point out:** 0 GB VRAM, live `हिन्दी (hi-IN)` badge from **Saaras v4 `codemix`**, low-TTFA streaming via **Bulbul v4 Flash** (`24 kHz linear16` WS), 60 fps FFT wingbeat flutter.
 
-2. **`0:25 – 0:50` — Mid-Conversation Indian Language Switch (Automatic Propagation)**
-   - Without touching any dropdown, immediately ask in Tamil, Bengali, or Marathi — e.g.: *"இப்போது இதை சுருக்கமாக தமிழில் சொல்லுங்கள்"* (*"Now summarize this briefly in Tamil"*).
-   - **Point out to judges:** Saaras flips the badge to `தமிழ் (ta-IN)` automatically, Sarvam 105B switches to Tamil, and Bulbul routes to the Tamil persona automatically.
+2. **`0:20 – 0:45` — One-Click 12-Second Instant Voice Cloning (Sarvam Instant Voice Cloning)**
+   - Drag-and-drop a 12-second voice clip onto Titli (or open Tray → **Clone a Voice** and click **Record 12s**).
+   - Click **Clone & Activate** → Titli creates the cloned voice with background denoising, activates it live with zero restart, and greets you back in that exact cloned voice!
 
-3. **`0:50 – 1:15` — Full-Duplex Barge-In**
-   - While the butterfly is still speaking, interrupt mid-sentence: *"Wait, bas teen bullet points mein batao!"*
-   - **Point out to judges:** `BargeInDetector` immediately sends `audio_clear`, aborts the Bulbul WebSocket stream and active LLM run, clears the AudioWorklet ring buffer, and answers the new request cleanly without echo loops (`audio_playback_done` drain ack).
+3. **`0:45 – 1:05` — Mid-Conversation Language Switch + Full-Duplex Barge-In**
+   - Immediately speak in Tamil or Bengali: *"இப்போது இதை சுருக்கமாக தமிழில் சொல்லுங்கள்"* (*"Now summarize this briefly in Tamil"*).
+   - While Titli is speaking, interrupt mid-sentence: *"Wait, bas teen bullet points mein batao!"*
+   - **Point out:** Automatic language propagation + instant `BargeInDetector` → `audio_clear` → cancels WS TTS & active run cleanly with anti-echo `audio_playback_done`.
 
-4. **`1:15 – 1:40` — Drag-and-Drop Indian Document Explaining (Sarvam Vision + Mayura Translate)**
-   - Drag any Indian bill, GST invoice, railway ticket, or regional-language PDF/PNG onto the floating HUD pill (or run `python scripts\demo_cli.py doc-parse --file sample.pdf`).
-   - **Point out to judges:** **Sarvam Vision** (`/doc-ai/v1/job/parse`) extracts structured Markdown, **Sarvam 105B** summarizes key amounts/dates, and **Mayura / Sarvam Translate** can translate excerpts on demand while Bulbul explains it aloud.
+4. **`1:05 – 1:35` — Drag-and-Drop Indian Document Explaining (Sarvam Vision + Mayura Translate)**
+   - Drop an Indian GST invoice, railway ticket, or regional-language PDF/PNG onto Titli's floating pill.
+   - **Point out:** **Sarvam Vision** (`/doc-ai/v1/job/parse`) extracts structured Markdown, **Sarvam 105B Conversations** explains the key numbers aloud, and **Mayura / Sarvam Translate** translates excerpts on demand.
 
-5. **`1:40 – 2:00` — Voice-Gated OS Approval (Hermes Agent + Sarvam Prism)**
-   - Switch System Tray → **Agent Engine → Hermes OS Agent (`hermes_runs`)** and ask it to inspect a local directory or run a command.
-   - When the frosted-glass **Approval Pill** pops up (`Once` / `Session` / `Deny`), approve naturally by voice in Hindi or Hinglish: *"Haan, ek baar chala do"*.
-   - **Point out to judges:** **Sarvam Prism** (`sarvam-prism`) semantically classifies the multilingual approval, resolves `POST /v1/runs/{id}/approval`, and Hermes speaks back the result!
+5. **`1:35 – 2:00` — Voice-Gated OS Approval (Hermes Agent + Sarvam Prism `/v2/systemone`)**
+   - Switch Tray → **Agent Engine → Hermes OS Agent (`hermes_runs`)** and ask Titli to run a local command.
+   - When the frosted **Approval Pill** appears (`Once` / `Session` / `Deny`), approve naturally in Hindi/Hinglish: *"Haan, ek baar chala do"*.
+   - **Point out:** **Sarvam Prism** (`/v2/systemone`, zero generated output tokens) scores the multilingual approval intent in milliseconds, resolves `POST /v1/runs/{id}/approval`, and Hermes speaks back the result!
 
 ---
 
-## Interactive Terminal Demo CLI (`scripts/demo_cli.py`)
-
-Test every Voice Hub endpoint straight from your terminal — great for quick demos or headless verification:
+## Interactive Terminal CLI (`scripts/demo_cli.py`)
 
 ```powershell
-# Interactive full-duplex text chat over ws://127.0.0.1:8085/ws/voice
+# Interactive full-duplex chat over ws://127.0.0.1:8085/ws/voice
 python scripts\demo_cli.py
 
-# Single-shot chat turn + save 24 kHz Bulbul audio to WAV
-python scripts\demo_cli.py chat --text "Namaste! Apna parichay do." --save-audio reply.wav
+# Single-shot chat turn + save 24 kHz PCM audio to WAV
+python scripts\demo_cli.py chat --text "Namaste Titli! Apna parichay do." --save-audio reply.wav
+
+# Instant Voice Cloning lifecycle
+python scripts\demo_cli.py clone-voice sample_12s.wav --name "Speaker" --lang hi-IN
+python scripts\demo_cli.py list-clones
+python scripts\demo_cli.py sync-clones
+python scripts\demo_cli.py delete-clone <voice_id>
 
 # Translate text via Mayura / Sarvam Translate (/v1/sarvam/translate)
 python scripts\demo_cli.py translate --to ta-IN --text "Good morning, your report is ready."
@@ -214,10 +248,10 @@ python scripts\demo_cli.py translate --to ta-IN --text "Good morning, your repor
 # Parse a PDF or image via Sarvam Vision (/v1/sarvam/doc-parse)
 python scripts\demo_cli.py doc-parse --file invoice.pdf --lang hi-IN
 
-# Synthesize speech directly to WAV (/v1/audio/speech)
+# Synthesize speech directly to WAV (/v1/audio/speech — Bulbul or cloned voice)
 python scripts\demo_cli.py speak --text "Swagat hai! Kaise madad karoon?" --out welcome.wav
 
-# Check hub health & Sarvam key configuration status (redacted)
+# Check hub health & Sarvam configuration status (redacted)
 python scripts\demo_cli.py status
 ```
 
@@ -226,28 +260,29 @@ python scripts\demo_cli.py status
 ## Repository Layout
 
 ```text
-hermes-sarvam-voice/
+Titli/ (hermes-sarvam-voice/)
 ├── README.md                          # You are here
-├── docs/ARCHITECTURE.md               # Deep technical spec & wire protocols
+├── docs/ARCHITECTURE.md               # Deep technical spec & wire protocols for all 7 Sarvam products
 ├── config.yaml                        # Central configuration (zero-GPU Sarvam defaults)
 ├── .env.example                       # Placeholder-only environment template
 ├── launch.ps1                         # All-in-one Windows PowerShell launcher
 ├── start.bat                          # Double-click launcher (calls launch.ps1 -Show)
 ├── scripts/
-│   ├── verify_sarvam_setup.py         # Preflight + optional --live Sarvam connectivity check
-│   └── demo_cli.py                    # Interactive WS & REST demo CLI
+│   ├── verify_sarvam_setup.py         # Preflight + 5-service --live Sarvam connectivity verifier
+│   └── demo_cli.py                    # Interactive WS, Voice Cloning, Translate, Vision & TTS CLI
 ├── server/
 │   ├── pyproject.toml                 # Lightweight deps (zero PyTorch/CUDA)
-│   ├── hermes_sarvam/                 # Core FastAPI server, interfaces, VAD, chunker, WS/REST routes
+│   ├── hermes_sarvam/                 # Core FastAPI server, interfaces, VAD/Prism, chunker, WS/REST routes
 │   ├── modules/
 │   │   ├── stt/sarvam_saaras/         # Saaras v4 REST + WS STT
 │   │   ├── tts/sarvam_bulbul/         # Bulbul v4 Flash / v3 streaming 24 kHz PCM TTS
-│   │   ├── agent/sarvam_chat/         # Standalone Sarvam 105B + Translate/Vision tool loop
+│   │   ├── tts/sarvam_clone/          # Sarvam Instant Voice Cloning (WS + HTTP stream + REST)
+│   │   ├── agent/sarvam_chat/         # Standalone Sarvam 105B Conversations + Translate/Vision tools
 │   │   ├── agent/hermes_runs/         # Hermes Agent /v1/runs SSE + /approval bridge
 │   │   └── wake/{none,openwakeword}/  # Zero-overhead default + optional CPU wake word
 │   └── tests/                         # Offline-safe pytest suite (mocked Sarvam HTTP/WS)
-├── voices/                            # Declarative YAML Indian voice & persona profiles
-├── overlay/                           # Electron 35 + React 19 + WebGL2 Butterfly/Star/Orb HUD
+├── voices/                            # 7 built-in Indian profiles + titli_clone_template (user clone_* gitignored)
+├── overlay/                           # Electron 35 + React 19 + WebGL2 Titli HUD + 12s Clone Card
 └── hermes-plugin/hermes_sarvam_voice/ # Zero-dependency stdlib Hermes TTS & Sarvam plugin
 ```
 
@@ -255,8 +290,8 @@ hermes-sarvam-voice/
 
 ## Security & API Key Hygiene
 
-- **Loopback-only binding:** Voice Hub listens exclusively on `127.0.0.1:8085`.
-- **Auth & CSWSH protection:** All HTTP APIs require `Authorization: Bearer <VOICE_HUB_API_KEY>` when set, WebSockets authenticate via `Sec-WebSocket-Protocol` (`4401` on failure) with strict `Origin` checks (`4403` on cross-site attempts), and `launch.ps1` auto-mints an ephemeral session token if `VOICE_HUB_API_KEY` is unset or placeholder.
-- **Placeholder safety:** `.env` is gitignored, placeholder values (`your_sarvam_api_key_here`, `your_hermes_api_key_here`, `your_voice_hub_api_key_here`) are detected cleanly without ever logging real key values, and the overlay shows a non-blocking setup banner if `SARVAM_API_KEY` has not yet been configured.
+- **Loopback-only binding:** Titli Voice Hub listens exclusively on `127.0.0.1:8085`.
+- **Auth & CSWSH protection:** HTTP routes enforce `Authorization: Bearer <VOICE_HUB_API_KEY>` when configured; WebSockets authenticate via `Sec-WebSocket-Protocol` (`4401`) with strict `Origin` checks (`4403`); `launch.ps1` auto-mints an ephemeral session token if `VOICE_HUB_API_KEY` is unset or placeholder.
+- **Placeholder & clone privacy:** `.env` and `voices/clone_*/` are gitignored; placeholder values (`your_sarvam_api_key_here`, `your_hermes_api_key_here`, `your_voice_hub_api_key_here`, `your_cloned_voice_id_here`) are detected cleanly without ever printing real key values; the overlay displays a non-blocking setup banner until `SARVAM_API_KEY` is configured.
 
 For full wire protocols, Python ABC contracts, and WS state diagrams, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).

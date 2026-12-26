@@ -14,9 +14,11 @@ const DEFAULT_WS_URL =
   import.meta.env.VITE_VOICE_HUB_WS_URL || 'ws://127.0.0.1:8085/ws/voice'
 const DEFAULT_TOKEN = import.meta.env.VITE_VOICE_HUB_TOKEN || ''
 
-const SKIN_STORAGE_KEY = 'hermes_sarvam_skin'
-const MAX_DOC_BYTES = 25 * 1024 * 1024
+const SKIN_STORAGE_KEY = 'titli_visualizer_skin'
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 const ACCEPTED_DOC_RE = /\.(pdf|png|jpe?g|webp)$/i
+const ACCEPTED_AUDIO_RE = /\.(wav|mp3|m4a|ogg|flac|webm)$/i
+const CLONE_RECORD_DURATION_S = 12
 
 const STATE_LABELS: Record<OrbState, string> = {
   sleeping: 'Sleeping',
@@ -76,6 +78,21 @@ const QUICK_CYCLE_LANGS = [
   'od-IN',
 ]
 
+const CLONE_LANGUAGE_OPTIONS = [
+  'hi-IN',
+  'en-IN',
+  'ta-IN',
+  'bn-IN',
+  'mr-IN',
+  'te-IN',
+  'kn-IN',
+  'ml-IN',
+  'gu-IN',
+  'pa-IN',
+  'od-IN',
+  'unknown',
+]
+
 const SHORT_LANG_ALIASES: Record<string, string> = {
   auto: 'unknown',
   unknown: 'unknown',
@@ -119,9 +136,21 @@ function formatAgentChip(agentId: string): string {
   return agentId
 }
 
+function suggestVoiceNameFromFilename(filename: string): string {
+  const stem = filename.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim()
+  if (!stem) return 'My Voice'
+  return stem
+    .split(/\s+/)
+    .slice(0, 3)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ')
+    .slice(0, 36)
+}
+
 function loadSavedSkin(): VisualizerSkin {
   try {
-    const saved = localStorage.getItem(SKIN_STORAGE_KEY)
+    const saved =
+      localStorage.getItem(SKIN_STORAGE_KEY) || localStorage.getItem('hermes_sarvam_skin')
     if (saved === 'butterfly' || saved === 'star' || saved === 'orb') return saved
   } catch {
     // ignore storage errors
@@ -159,7 +188,22 @@ export function App() {
   const [isDragOver, setIsDragOver] = useState(false)
   const [docParsingName, setDocParsingName] = useState<string | null>(null)
 
+  // Inline One-Click Voice Cloning Card state
+  const [cloneOpen, setCloneOpen] = useState(false)
+  const [cloneName, setCloneName] = useState('')
+  const [cloneLang, setCloneLang] = useState('hi-IN')
+  const [cloneFile, setCloneFile] = useState<Blob | null>(null)
+  const [cloneFileName, setCloneFileName] = useState('')
+  const [cloneRecording, setCloneRecording] = useState(false)
+  const [cloneElapsed, setCloneElapsed] = useState(0)
+  const [cloneRms, setCloneRms] = useState(0)
+  const [cloneSubmitting, setCloneSubmitting] = useState(false)
+  const [cloneSpeakGreeting, setCloneSpeakGreeting] = useState(true)
+  const [cloneNotice, setCloneNotice] = useState<string | null>(null)
+
   const clientRef = useRef<VoiceClient | null>(null)
+  const audioInputRef = useRef<HTMLInputElement | null>(null)
+  const cloneNameInputRef = useRef<HTMLInputElement | null>(null)
   const activeLanguageRef = useRef(activeLanguage)
   const detectedLanguageRef = useRef(detectedLanguage)
   const sarvamConfiguredRef = useRef(sarvamConfigured)
@@ -192,7 +236,17 @@ export function App() {
     setVisible(true)
   }, [])
 
+  const closeCloneCard = useCallback(() => {
+    clientRef.current?.cancelCloneRecording()
+    setCloneRecording(false)
+    setCloneElapsed(0)
+    setCloneRms(0)
+    setCloneNotice(null)
+    setCloneOpen(false)
+  }, [])
+
   const concealOrb = useCallback(() => {
+    closeCloneCard()
     setVisible(false)
     setCaption('')
     setToolLabel(null)
@@ -204,7 +258,31 @@ export function App() {
     hideTimerRef.current = window.setTimeout(() => {
       window.orbBridge?.hideOverlay()
     }, 320)
-  }, [])
+  }, [closeCloneCard])
+
+  const openCloneCard = useCallback(
+    (preloaded?: { file: Blob; filename: string }) => {
+      revealOrb()
+      window.orbBridge?.focusWindow?.()
+      setErrorMsg(null)
+      setCloneNotice(null)
+      const preferredLang =
+        activeLanguageRef.current && activeLanguageRef.current !== 'unknown'
+          ? activeLanguageRef.current
+          : detectedLanguageRef.current && detectedLanguageRef.current !== 'unknown'
+            ? detectedLanguageRef.current
+            : 'hi-IN'
+      setCloneLang(CLONE_LANGUAGE_OPTIONS.includes(preferredLang) ? preferredLang : 'hi-IN')
+      if (preloaded) {
+        setCloneFile(preloaded.file)
+        setCloneFileName(preloaded.filename)
+        setCloneName((prev) => prev.trim() || suggestVoiceNameFromFilename(preloaded.filename))
+      }
+      setCloneOpen(true)
+      window.setTimeout(() => cloneNameInputRef.current?.focus(), 60)
+    },
+    [revealOrb],
+  )
 
   const selectSkin = useCallback((skin: VisualizerSkin) => {
     setActiveSkin(skin)
@@ -215,16 +293,42 @@ export function App() {
     }
   }, [])
 
+  const handleSyncClonedVoices = useCallback(async () => {
+    const client = clientRef.current
+    if (!client) return
+    revealOrb()
+    if (!sarvamConfiguredRef.current) {
+      setErrorMsg('Add SARVAM_API_KEY in .env to sync Sarvam cloned voices.')
+      return
+    }
+    setErrorMsg(null)
+    setCaption('Syncing Sarvam cloned voices…')
+    try {
+      const res = await client.syncClonedVoices()
+      if (res.voices.length > 0) {
+        setVoices(res.voices)
+      }
+      client.sendControl({ type: 'reload_voices' })
+      setCaption(
+        res.total > 0
+          ? `✨ Synced ${res.synced} cloned voice(s) (${res.total} saved on Sarvam).`
+          : 'No saved cloned voices on Sarvam yet — use Clone a Voice to create one!',
+      )
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to sync Sarvam cloned voices')
+    }
+  }, [revealOrb])
+
   const handleDocumentExplain = useCallback(
     async (file: Blob, filename: string) => {
       const client = clientRef.current
       if (!client) return
       if (!ACCEPTED_DOC_RE.test(filename)) {
-        setErrorMsg('Drop a PDF, PNG, JPG, or WEBP document for Sarvam Vision.')
+        setErrorMsg('Drop a PDF/Image (Sarvam Vision) or Audio file (Clone Voice).')
         revealOrb()
         return
       }
-      if (file.size > MAX_DOC_BYTES) {
+      if (file.size > MAX_UPLOAD_BYTES) {
         setErrorMsg('Document exceeds 25 MB limit.')
         revealOrb()
         return
@@ -276,6 +380,134 @@ export function App() {
     },
     [revealOrb],
   )
+
+  const handleToggleCloneRecord = useCallback(async () => {
+    const client = clientRef.current
+    if (!client) return
+    if (cloneRecording) {
+      client.stopCloneRecording()
+      return
+    }
+    setCloneNotice(null)
+    setCloneRecording(true)
+    setCloneElapsed(0)
+    setCloneRms(0)
+    try {
+      const wavBlob = await client.startCloneRecording(
+        CLONE_RECORD_DURATION_S,
+        (elapsedSec, rms) => {
+          setCloneElapsed(elapsedSec)
+          setCloneRms(rms)
+        },
+      )
+      setCloneFile(wavBlob)
+      setCloneFileName('mic_sample_16k.wav')
+      setCloneName((prev) => prev.trim() || 'My Titli Voice')
+      setCloneNotice(`Captured ${Math.min(CLONE_RECORD_DURATION_S, wavBlob.size / 32000).toFixed(1)}s mic sample`)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Recording failed'
+      if (msg !== 'Recording cancelled') {
+        setCloneNotice(msg)
+      }
+    } finally {
+      setCloneRecording(false)
+      setCloneRms(0)
+    }
+  }, [cloneRecording])
+
+  const handlePickCloneAudio = useCallback(async () => {
+    setCloneNotice(null)
+    if (window.orbBridge?.pickAudio) {
+      try {
+        const picked = await window.orbBridge.pickAudio()
+        if (!picked) return
+        const copy = new Uint8Array(picked.bytes.byteLength)
+        copy.set(picked.bytes)
+        const blob = new Blob([copy.buffer], { type: picked.mimeType })
+        setCloneFile(blob)
+        setCloneFileName(picked.name)
+        setCloneName((prev) => prev.trim() || suggestVoiceNameFromFilename(picked.name))
+      } catch (err) {
+        setCloneNotice(err instanceof Error ? err.message : 'Failed to open audio file')
+      }
+      return
+    }
+    audioInputRef.current?.click()
+  }, [])
+
+  const handleCloneSubmit = useCallback(async () => {
+    const client = clientRef.current
+    if (!client || cloneSubmitting || cloneRecording) return
+    if (!sarvamConfiguredRef.current) {
+      setCloneNotice('Add SARVAM_API_KEY in .env to enable Sarvam Instant Voice Cloning.')
+      return
+    }
+    const cleanName = cloneName.trim()
+    if (!cleanName) {
+      setCloneNotice('Enter a name for your cloned voice.')
+      cloneNameInputRef.current?.focus()
+      return
+    }
+    if (!cloneFile) {
+      setCloneNotice('Record 12s on mic or upload an audio clip first.')
+      return
+    }
+    if (cloneFile.size > MAX_UPLOAD_BYTES) {
+      setCloneNotice('Audio file exceeds 25 MB limit.')
+      return
+    }
+
+    setCloneSubmitting(true)
+    setCloneNotice('Uploading sample to Sarvam Instant Voice Cloning…')
+    try {
+      const res = await client.cloneVoice({
+        file: cloneFile,
+        filename: cloneFileName || 'voice_sample.wav',
+        name: cleanName,
+        language: cloneLang,
+        removeBackgroundNoise: true,
+        activate: true,
+      })
+
+      if (res.voices && res.voices.length > 0) {
+        setVoices(res.voices)
+      }
+      const nextVoiceId = res.profile_id || res.active_voice || ''
+      if (nextVoiceId) {
+        setActiveVoice(nextVoiceId)
+      }
+      client.sendControl({ type: 'reload_voices' })
+      if (nextVoiceId) {
+        client.sendControl({ type: 'set_voice', voice: nextVoiceId })
+      }
+
+      const greetingLang = cloneLang !== 'unknown' ? cloneLang : 'hi-IN'
+      const langMeta = formatLanguageBadge(greetingLang)
+      setCloneOpen(false)
+      setCloneFile(null)
+      setCloneFileName('')
+      setCloneNotice(null)
+      setErrorMsg(null)
+      setCaption(`✨ Cloned & activated "${res.display_name || cleanName}"!`)
+
+      if (cloneSpeakGreeting) {
+        if (stateRef.current === 'sleeping') {
+          client.sendControl({ type: 'wake' })
+        }
+        client.sendControl({
+          type: 'text_input',
+          language: greetingLang,
+          text:
+            `Introduce yourself warmly in 1-2 short spoken sentences as Titli speaking in the newly cloned "${res.display_name || cleanName}" voice. ` +
+            `Speak naturally in ${langMeta.englishName} (${langMeta.code}).`,
+        })
+      }
+    } catch (err) {
+      setCloneNotice(err instanceof Error ? err.message : 'Voice cloning failed')
+    } finally {
+      setCloneSubmitting(false)
+    }
+  }, [cloneFile, cloneFileName, cloneLang, cloneName, cloneRecording, cloneSpeakGreeting, cloneSubmitting])
 
   // Prevent Electron window from navigating away when a file is dropped anywhere
   useEffect(() => {
@@ -496,6 +728,12 @@ export function App() {
           client.sendControl({ type: 'dismiss' })
           concealOrb()
           break
+        case 'open_voice_clone':
+          openCloneCard()
+          break
+        case 'sync_cloned_voices':
+          void handleSyncClonedVoices()
+          break
         case 'set_mode':
           if (typeof cmd.value === 'string') {
             client.sendControl({ type: 'set_mode', mode: cmd.value })
@@ -571,22 +809,42 @@ export function App() {
           break
       }
     })
-  }, [revealOrb, concealOrb, selectSkin, handleDocumentExplain])
+  }, [
+    revealOrb,
+    concealOrb,
+    selectSkin,
+    handleDocumentExplain,
+    openCloneCard,
+    handleSyncClonedVoices,
+  ])
 
-  // Keyboard shortcuts when overlay has focus (Esc = dismiss, Space = PTT in push_to_talk mode)
+  // Keyboard shortcuts when overlay has focus (Esc closes clone card or dismisses; Space = PTT)
   useEffect(() => {
+    const isEditable = (target: EventTarget | null) =>
+      target instanceof HTMLElement && Boolean(target.closest('input, textarea, select'))
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && visible) {
+        if (cloneOpen) {
+          closeCloneCard()
+          return
+        }
         clientRef.current?.sendControl({ type: 'dismiss' })
         concealOrb()
-      } else if (e.code === 'Space' && mode === 'push_to_talk' && !e.repeat) {
+      } else if (
+        e.code === 'Space' &&
+        mode === 'push_to_talk' &&
+        !e.repeat &&
+        !cloneOpen &&
+        !isEditable(e.target)
+      ) {
         e.preventDefault()
         setPttHeld(true)
         clientRef.current?.sendControl({ type: 'ptt_start' })
       }
     }
     const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && mode === 'push_to_talk') {
+      if (e.code === 'Space' && mode === 'push_to_talk' && !cloneOpen && !isEditable(e.target)) {
         e.preventDefault()
         setPttHeld(false)
         clientRef.current?.sendControl({ type: 'ptt_end' })
@@ -598,7 +856,7 @@ export function App() {
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
     }
-  }, [visible, mode, concealOrb])
+  }, [visible, mode, cloneOpen, concealOrb, closeCloneCard])
 
   const getSpectrum = useCallback(() => {
     return (
@@ -613,7 +871,7 @@ export function App() {
 
   // Drag floating orb across screen
   const onPointerDown = (e: React.PointerEvent) => {
-    if ((e.target as HTMLElement).closest('button')) return
+    if ((e.target as HTMLElement).closest('button, input, select, label')) return
     dragRef.current = { active: true, lastX: e.screenX, lastY: e.screenY }
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
   }
@@ -640,7 +898,7 @@ export function App() {
     window.orbBridge?.setInteractive(interactive)
   }
 
-  // Drag-and-drop PDF / PNG / JPG onto the butterfly or HUD pill (Sarvam Vision)
+  // Drag-and-drop PDF/PNG/JPG (Sarvam Vision) OR WAV/MP3/M4A/OGG/FLAC (Sarvam Voice Clone)
   const onFileDragEnter = (e: React.DragEvent) => {
     e.preventDefault()
     e.stopPropagation()
@@ -671,6 +929,16 @@ export function App() {
     setIsDragOver(false)
     const file = e.dataTransfer.files?.[0]
     if (!file) return
+
+    if (ACCEPTED_AUDIO_RE.test(file.name)) {
+      if (file.size > MAX_UPLOAD_BYTES) {
+        setErrorMsg('Audio file exceeds 25 MB limit.')
+        revealOrb()
+        return
+      }
+      openCloneCard({ file, filename: file.name })
+      return
+    }
     void handleDocumentExplain(file, file.name)
   }
 
@@ -707,9 +975,13 @@ export function App() {
   const isAutoDetected =
     activeLanguage === 'unknown' && Boolean(detectedLanguage) && detectedLanguage !== 'unknown'
 
-  const showSetupBanner = connected && !sarvamConfigured && !setupBannerDismissed
+  const activeVoiceObj = voices.find((v) => v.id === activeVoice)
+  const isClonedVoiceActive = activeVoiceObj?.engine === 'sarvam_clone'
+
+  const showSetupBanner = connected && !sarvamConfigured && !setupBannerDismissed && !cloneOpen
 
   const showPill =
+    cloneOpen ||
     Boolean(approval) ||
     Boolean(errorMsg) ||
     Boolean(toolLabel) ||
@@ -723,8 +995,26 @@ export function App() {
     state === 'thinking' ||
     !connected
 
+  const vizSize = cloneOpen ? 144 : activeSkin === 'star' ? 228 : activeSkin === 'orb' ? 220 : 232
+
   return (
     <>
+      <input
+        ref={audioInputRef}
+        type="file"
+        accept=".wav,.mp3,.m4a,.ogg,.flac,.webm,audio/*"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const picked = e.target.files?.[0]
+          e.target.value = ''
+          if (!picked) return
+          setCloneFile(picked)
+          setCloneFileName(picked.name)
+          setCloneName((prev) => prev.trim() || suggestVoiceNameFromFilename(picked.name))
+          setCloneNotice(null)
+        }}
+      />
+
       {!isElectron && (
         <div className="browser-toolbar">
           <button
@@ -734,7 +1024,7 @@ export function App() {
               clientRef.current?.sendControl({ type: 'wake' })
             }}
           >
-            Wake
+            Wake Titli
           </button>
           <button
             className="orb-btn"
@@ -744,6 +1034,9 @@ export function App() {
             }}
           >
             Dismiss
+          </button>
+          <button className="orb-btn" onClick={() => openCloneCard()}>
+            ✨ Clone Voice
           </button>
           <button
             className="orb-btn"
@@ -769,10 +1062,10 @@ export function App() {
 
       <div className={`orb-stage ${visible ? 'visible' : 'hidden'}`}>
         <div
-          className={`orb-hitbox ${pttHeld ? 'ptt-active' : ''} ${isDragOver ? 'drag-over' : ''}`}
+          className={`orb-hitbox ${cloneOpen ? 'compact' : ''} ${pttHeld ? 'ptt-active' : ''} ${isDragOver ? 'drag-over' : ''}`}
           onMouseEnter={() => setInteractive(true)}
           onMouseLeave={() => {
-            if (!dragRef.current.active && !isDragOver) setInteractive(false)
+            if (!dragRef.current.active && !isDragOver && !cloneOpen) setInteractive(false)
           }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -783,70 +1076,213 @@ export function App() {
           onDrop={onFileDrop}
         >
           {activeSkin === 'star' ? (
-            <SiriGeminiStar state={state} getSpectrum={getSpectrum} size={228} />
+            <SiriGeminiStar state={state} getSpectrum={getSpectrum} size={vizSize} />
           ) : activeSkin === 'orb' ? (
-            <SiriGeminiOrb state={state} getSpectrum={getSpectrum} size={220} />
+            <SiriGeminiOrb state={state} getSpectrum={getSpectrum} size={vizSize} />
           ) : (
-            <SiriGeminiButterfly state={state} getSpectrum={getSpectrum} size={232} />
+            <SiriGeminiButterfly state={state} getSpectrum={getSpectrum} size={vizSize} />
           )}
 
           {isDragOver && (
-            <div className="drop-ring-hint">Drop PDF / Image for Sarvam Vision</div>
+            <div className="drop-ring-hint">Drop PDF/Image (Vision) or Audio (Clone)</div>
           )}
 
-          <div className="orb-hover-controls">
-            {mode === 'push_to_talk' ? (
+          {!cloneOpen && (
+            <div className="orb-hover-controls">
+              {mode === 'push_to_talk' ? (
+                <button
+                  className="orb-btn primary"
+                  onMouseDown={() => {
+                    setPttHeld(true)
+                    clientRef.current?.sendControl({ type: 'ptt_start' })
+                  }}
+                  onMouseUp={() => {
+                    setPttHeld(false)
+                    clientRef.current?.sendControl({ type: 'ptt_end' })
+                  }}
+                >
+                  {pttHeld ? 'Release to Send' : 'Hold to Talk'}
+                </button>
+              ) : state === 'speaking' || state === 'thinking' || state === 'tool_running' ? (
+                <button
+                  className="orb-btn"
+                  onClick={() => clientRef.current?.sendControl({ type: 'cancel' })}
+                >
+                  Interrupt
+                </button>
+              ) : (
+                <button
+                  className="orb-btn"
+                  title="Clone a voice with Sarvam AI (12s mic or audio file)"
+                  onClick={() => openCloneCard()}
+                >
+                  ✨ Clone
+                </button>
+              )}
               <button
-                className="orb-btn primary"
-                onMouseDown={() => {
-                  setPttHeld(true)
-                  clientRef.current?.sendControl({ type: 'ptt_start' })
-                }}
-                onMouseUp={() => {
-                  setPttHeld(false)
-                  clientRef.current?.sendControl({ type: 'ptt_end' })
+                className="orb-btn danger"
+                onClick={() => {
+                  clientRef.current?.sendControl({ type: 'dismiss' })
+                  concealOrb()
                 }}
               >
-                {pttHeld ? 'Release to Send' : 'Hold to Talk'}
+                Hide
               </button>
-            ) : state === 'speaking' || state === 'thinking' || state === 'tool_running' ? (
-              <button
-                className="orb-btn"
-                onClick={() => clientRef.current?.sendControl({ type: 'cancel' })}
-              >
-                Interrupt
-              </button>
-            ) : null}
-            <button
-              className="orb-btn danger"
-              onClick={() => {
-                clientRef.current?.sendControl({ type: 'dismiss' })
-                concealOrb()
-              }}
-            >
-              Hide
-            </button>
-          </div>
+            </div>
+          )}
         </div>
 
         {showPill && (
           <div
-            className={`hud-pill ${isDragOver ? 'drag-over' : ''}`}
+            className={`hud-pill ${isDragOver ? 'drag-over' : ''} ${cloneOpen ? 'clone-mode' : ''}`}
             onMouseEnter={() => setInteractive(true)}
             onMouseLeave={() => {
-              if (!isDragOver) setInteractive(false)
+              if (!isDragOver && !cloneOpen) setInteractive(false)
             }}
             onDragEnter={onFileDragEnter}
             onDragOver={onFileDragOver}
             onDragLeave={onFileDragLeave}
             onDrop={onFileDrop}
           >
-            {approval ? (
+            {cloneOpen ? (
+              <div className="clone-card">
+                <div className="clone-card-header">
+                  <span className="clone-title">✨ Titli · Clone Voice</span>
+                  <button
+                    type="button"
+                    className="setup-dismiss"
+                    aria-label="Close voice clone card"
+                    onClick={closeCloneCard}
+                  >
+                    ×
+                  </button>
+                </div>
+
+                <div className="clone-row">
+                  <input
+                    ref={cloneNameInputRef}
+                    type="text"
+                    className="clone-input"
+                    placeholder="Voice name (e.g. Meera)"
+                    maxLength={40}
+                    value={cloneName}
+                    onChange={(e) => setCloneName(e.target.value)}
+                    disabled={cloneSubmitting}
+                  />
+                  <select
+                    className="clone-select"
+                    value={cloneLang}
+                    onChange={(e) => setCloneLang(e.target.value)}
+                    disabled={cloneSubmitting}
+                    aria-label="Voice clone language"
+                  >
+                    {CLONE_LANGUAGE_OPTIONS.map((code) => (
+                      <option key={code} value={code}>
+                        {formatLanguageBadge(code).badge}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="clone-row">
+                  <button
+                    type="button"
+                    className={`orb-btn clone-btn-grow ${cloneRecording ? 'recording' : 'primary'}`}
+                    onClick={() => void handleToggleCloneRecord()}
+                    disabled={cloneSubmitting}
+                  >
+                    {cloneRecording
+                      ? `⏹ Stop (${cloneElapsed.toFixed(1)}s / ${CLONE_RECORD_DURATION_S}s)`
+                      : `🎙 Record ${CLONE_RECORD_DURATION_S}s`}
+                  </button>
+                  <button
+                    type="button"
+                    className="orb-btn"
+                    onClick={() => void handlePickCloneAudio()}
+                    disabled={cloneRecording || cloneSubmitting}
+                  >
+                    Upload Audio
+                  </button>
+                </div>
+
+                {cloneRecording ? (
+                  <div className="clone-rec-status">
+                    <div className="clone-progress-track">
+                      <div
+                        className="clone-progress-fill"
+                        style={{
+                          width: `${Math.min(100, (cloneElapsed / CLONE_RECORD_DURATION_S) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                    <span className="hud-mic-meter" title="Live recording level">
+                      <span
+                        className="hud-mic-fill"
+                        style={{ width: `${Math.round(Math.min(1, cloneRms) * 100)}%` }}
+                      />
+                    </span>
+                  </div>
+                ) : cloneFile ? (
+                  <div className="clone-file-chip">
+                    <span className="clone-file-name">
+                      🎵 {cloneFileName} ({Math.max(1, Math.round(cloneFile.size / 1024))} KB)
+                    </span>
+                    <button
+                      type="button"
+                      className="setup-dismiss"
+                      aria-label="Clear selected audio"
+                      onClick={() => {
+                        setCloneFile(null)
+                        setCloneFileName('')
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ) : (
+                  <div className="clone-hint">
+                    Speak 10–15s clearly on mic, upload, or drop WAV/MP3 here
+                  </div>
+                )}
+
+                {cloneNotice && <div className="clone-notice">{cloneNotice}</div>}
+
+                <div className="clone-footer">
+                  <label className="clone-greet-toggle">
+                    <input
+                      type="checkbox"
+                      checked={cloneSpeakGreeting}
+                      onChange={(e) => setCloneSpeakGreeting(e.target.checked)}
+                      disabled={cloneSubmitting}
+                    />
+                    <span>Greet aloud</span>
+                  </label>
+                  <div className="clone-actions">
+                    <button
+                      type="button"
+                      className="orb-btn"
+                      onClick={closeCloneCard}
+                      disabled={cloneSubmitting}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="orb-btn primary"
+                      onClick={() => void handleCloneSubmit()}
+                      disabled={cloneRecording || cloneSubmitting || !cloneFile || !cloneName.trim()}
+                    >
+                      {cloneSubmitting ? 'Cloning…' : 'Clone & Activate'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : approval ? (
               <div className="approval-card">
                 <div className="hud-header">
                   <div className="hud-status">
                     <span className="hud-dot approval_needed" />
-                    Hermes Permission Request
+                    Titli Permission Request
                   </div>
                   <span className="hud-lang-badge">{displayLang.badge}</span>
                 </div>
@@ -885,30 +1321,14 @@ export function App() {
               </div>
             ) : (
               <>
-                <div className="hud-header">
-                  <div className="hud-status">
-                    <span className={`hud-dot ${docParsingName ? 'tool_running' : state}`} />
-                    <span className="hud-status-text">
-                      {!connected
-                        ? 'Connecting…'
-                        : isDragOver
-                          ? 'Drop for Sarvam Vision'
-                          : docParsingName
-                            ? 'Sarvam Vision…'
-                            : errorMsg
-                              ? 'Notice'
-                              : toolLabel || STATE_LABELS[state]}
-                    </span>
-                    {connected && !docParsingName && state === 'listening' && (
-                      <span className="hud-mic-meter" title="Live microphone level">
-                        <span
-                          className="hud-mic-fill"
-                          style={{ width: `${Math.round(Math.min(1, micMeter) * 100)}%` }}
-                        />
-                      </span>
-                    )}
-                  </div>
-
+                <div className="hud-brand-row">
+                  <span
+                    className="hud-brand-badge"
+                    title="Titli (तितली) — Powered by Sarvam AI"
+                  >
+                    तितली Titli
+                    {isClonedVoiceActive && <span className="hud-clone-star"> ✨</span>}
+                  </span>
                   <div className="hud-badges">
                     <button
                       type="button"
@@ -930,6 +1350,31 @@ export function App() {
                     >
                       {formatAgentChip(activeAgent)}
                     </button>
+                  </div>
+                </div>
+
+                <div className="hud-status-row">
+                  <div className="hud-status">
+                    <span className={`hud-dot ${docParsingName ? 'tool_running' : state}`} />
+                    <span className="hud-status-text">
+                      {!connected
+                        ? 'Connecting to Titli Hub…'
+                        : isDragOver
+                          ? 'Drop PDF/Image or Audio'
+                          : docParsingName
+                            ? 'Sarvam Vision…'
+                            : errorMsg
+                              ? 'Notice'
+                              : toolLabel || STATE_LABELS[state]}
+                    </span>
+                    {connected && !docParsingName && state === 'listening' && (
+                      <span className="hud-mic-meter" title="Live microphone level">
+                        <span
+                          className="hud-mic-fill"
+                          style={{ width: `${Math.round(Math.min(1, micMeter) * 100)}%` }}
+                        />
+                      </span>
+                    )}
                   </div>
                 </div>
 

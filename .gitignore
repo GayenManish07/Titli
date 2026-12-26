@@ -27,6 +27,9 @@ overlay/dist-electron/
 overlay/release/
 *.log
 
+# User-created local Sarvam cloned voice profiles
+voices/clone_*/
+
 # Model weights & transient outputs
 *.tflite
 *.safetensors

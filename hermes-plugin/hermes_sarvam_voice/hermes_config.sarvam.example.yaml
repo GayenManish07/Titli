@@ -1,4 +1,5 @@
-# Drop-in Hermes Agent configuration snippet for Sarvam 105B + Hermes Sarvam Voice Hub.
+# Titli (तितली) — Drop-in Hermes Agent configuration snippet for Sarvam AI + Titli Voice Hub.
+# Repo: https://github.com/GayenManish07/Titli.git
 #
 # Merge into your ~/.hermes/config.yaml and set real keys in your environment or ~/.hermes/.env:
 #   SARVAM_API_KEY=your_sarvam_api_key_here
@@ -14,7 +15,7 @@ model:
   default: "sarvam-105b"
   api_key: "${SARVAM_API_KEY:-your_sarvam_api_key_here}"
 
-# Enable local Hermes API server so Voice Hub's `hermes_runs` backend can stream
+# Enable local Hermes API server so Titli Voice Hub's `hermes_runs` backend can stream
 # full OS-agent tool execution, approvals, and barge-in /stop cancellation.
 api_server:
   enabled: true
@@ -22,7 +23,7 @@ api_server:
   port: 8642
   api_key: "${HERMES_API_KEY:-your_hermes_api_key_here}"
 
-# Register the zero-dependency Hermes Sarvam Voice TTS plugin
+# Register the zero-dependency Titli (तितली) Sarvam AI TTS plugin
 plugins:
   enabled:
     - hermes_sarvam_voice
@@ -34,7 +35,7 @@ plugins:
       sample_rate: 24000
       api_key: "${VOICE_HUB_API_KEY:-your_voice_hub_api_key_here}"
 
-# Route Hermes spoken responses through local Hermes Sarvam Voice Hub (Bulbul v4 Flash / v3)
+# Route Hermes spoken responses through local Titli Voice Hub (Bulbul v4 Flash + Instant Voice Cloning)
 tts:
   provider: hermes_sarvam_voice
   voice: sarvam_hinglish_default

@@ -12,7 +12,12 @@ import {
   Tray,
   type MenuItemConstructorOptions,
 } from 'electron'
-import type { PickedDocumentFile, TraySyncState, VisualizerSkin } from './preload'
+import type {
+  PickedAudioFile,
+  PickedDocumentFile,
+  TraySyncState,
+  VisualizerSkin,
+} from './preload'
 
 const WINDOW_W = 380
 const WINDOW_H = 480
@@ -45,7 +50,11 @@ const AGENT_LABELS: Record<string, string> = {
 }
 
 const FALLBACK_VOICES: Array<{ id: string; display_name: string; engine: string }> = [
-  { id: 'sarvam_hinglish_default', display_name: 'Sarvam Hinglish Auto (Default)', engine: 'sarvam_bulbul' },
+  {
+    id: 'sarvam_hinglish_default',
+    display_name: 'Titli Hinglish Auto (Default)',
+    engine: 'sarvam_bulbul',
+  },
   { id: 'sarvam_hindi_warm', display_name: 'Sarvam Hindi Warm', engine: 'sarvam_bulbul' },
   { id: 'sarvam_tamil', display_name: 'Sarvam Tamil', engine: 'sarvam_bulbul' },
   { id: 'sarvam_bengali', display_name: 'Sarvam Bengali', engine: 'sarvam_bulbul' },
@@ -55,7 +64,7 @@ const FALLBACK_VOICES: Array<{ id: string; display_name: string; engine: string 
 ]
 
 const SKIN_OPTIONS: Array<{ id: VisualizerSkin; label: string }> = [
-  { id: 'butterfly', label: 'Butterfly (Holographic Pink)' },
+  { id: 'butterfly', label: 'Titli Butterfly (Holographic Pink)' },
   { id: 'star', label: 'Star (Celestial Gemini)' },
   { id: 'orb', label: 'Orb (Fluid Plasma)' },
 ]
@@ -85,7 +94,7 @@ function resolveHubConfig(): { wsUrl: string; apiKey: string; showOnStart: boole
   ).trim()
   let apiKey = sanitizeApiKey(process.env.VOICE_HUB_API_KEY || '')
   if (!apiKey) {
-    // dist-electron/main.cjs -> ../.. is repo root (hermes-sarvam-voice/.env)
+    // dist-electron/main.cjs -> ../.. is repo root (.env)
     const envCandidates = [
       path.resolve(__dirname, '..', '..', '.env'),
       path.resolve(__dirname, '..', '.env'),
@@ -124,6 +133,18 @@ function guessMimeType(filePath: string): string {
       return 'image/jpeg'
     case '.webp':
       return 'image/webp'
+    case '.wav':
+      return 'audio/wav'
+    case '.mp3':
+      return 'audio/mpeg'
+    case '.m4a':
+      return 'audio/mp4'
+    case '.ogg':
+      return 'audio/ogg'
+    case '.flac':
+      return 'audio/flac'
+    case '.webm':
+      return 'audio/webm'
     default:
       return 'application/octet-stream'
   }
@@ -150,7 +171,7 @@ let trayState: TraySyncState = {
   sarvamConfigured: true,
 }
 
-/** Generate a crisp 24x24 glowing pink butterfly tray icon without external PNG files. */
+/** Generate a crisp 24x24 glowing pink Titli butterfly tray icon without external PNG files. */
 function buildTrayIcon(): Electron.NativeImage {
   const size = 24
   const buf = Buffer.alloc(size * size * 4)
@@ -162,7 +183,6 @@ function buildTrayIcon(): Electron.NativeImage {
     for (let x = 0; x < size; x++) {
       const ux = Math.abs(x - cx) / scale
       const uy = (cy - y) / scale // +y up
-      // Upper forewing + lower hindwing + slender body
       const fx = (ux - 0.42) * 0.89 - (uy - 0.24) * 0.45
       const fy = (ux - 0.42) * 0.45 + (uy - 0.24) * 0.89
       const dFore = Math.sqrt((fx / 0.46) ** 2 + (fy / 0.28) ** 2) - 1.0
@@ -253,12 +273,15 @@ function rebuildTrayMenu(): void {
   }))
 
   const effectiveVoices = trayState.voices.length > 0 ? trayState.voices : FALLBACK_VOICES
-  const voiceItems: MenuItemConstructorOptions[] = effectiveVoices.map((v) => ({
-    label: `${v.display_name} (${v.engine})`,
-    type: 'radio' as const,
-    checked: v.id === trayState.activeVoice,
-    click: () => sendCommand('set_voice', v.id),
-  }))
+  const voiceItems: MenuItemConstructorOptions[] = effectiveVoices.map((v) => {
+    const prefix = v.engine === 'sarvam_clone' ? '✨ ' : ''
+    return {
+      label: `${prefix}${v.display_name} (${v.engine})`,
+      type: 'radio' as const,
+      checked: v.id === trayState.activeVoice,
+      click: () => sendCommand('set_voice', v.id),
+    }
+  })
 
   const skinItems: MenuItemConstructorOptions[] = SKIN_OPTIONS.map((skin) => ({
     label: skin.label,
@@ -279,7 +302,7 @@ function rebuildTrayMenu(): void {
 
   const menu = Menu.buildFromTemplate([
     {
-      label: isVisible ? `Dismiss Butterfly (${activeHotkey})` : `Wake Butterfly (${activeHotkey})`,
+      label: isVisible ? `Dismiss Titli (${activeHotkey})` : `Wake Titli (${activeHotkey})`,
       click: () => sendCommand(isVisible ? 'dismiss' : 'wake'),
     },
     ...(!trayState.sarvamConfigured
@@ -290,6 +313,19 @@ function rebuildTrayMenu(): void {
           } as MenuItemConstructorOptions,
         ]
       : []),
+    { type: 'separator' },
+    {
+      label: '✨ Clone a Voice (Mic / Audio)…',
+      click: () => sendCommand('open_voice_clone'),
+    },
+    {
+      label: 'Sync Sarvam Cloned Voices',
+      click: () => sendCommand('sync_cloned_voices'),
+    },
+    {
+      label: 'Explain Document (Sarvam Vision)…',
+      click: () => sendCommand('pick_document'),
+    },
     { type: 'separator' },
     {
       label: 'Language (Sarvam Saaras / Bulbul)',
@@ -336,10 +372,6 @@ function rebuildTrayMenu(): void {
     },
     { type: 'separator' },
     {
-      label: 'Explain Document (Sarvam Vision)…',
-      click: () => sendCommand('pick_document'),
-    },
-    {
       label: 'Show Floating Captions',
       type: 'checkbox',
       checked: trayState.showCaptions,
@@ -361,7 +393,7 @@ function rebuildTrayMenu(): void {
     },
     { type: 'separator' },
     {
-      label: 'Quit Hermes Sarvam Voice',
+      label: 'Quit Titli',
       click: () => app.quit(),
     },
   ])
@@ -380,6 +412,7 @@ function createOverlayWindow(): void {
     height: WINDOW_H,
     x: startX,
     y: startY,
+    title: 'Titli (तितली) — Sarvam AI Voice',
     frame: false,
     transparent: true,
     hasShadow: false,
@@ -435,7 +468,7 @@ app.whenReady().then(() => {
   createOverlayWindow()
 
   tray = new Tray(buildTrayIcon())
-  tray.setToolTip('Hermes Sarvam Voice')
+  tray.setToolTip('Titli (तितली) — Sarvam AI Voice')
   tray.on('click', () => sendCommand(isVisible ? 'dismiss' : 'wake'))
 
   const candidates = [PREFERRED_HOTKEY, 'CommandOrControl+Shift+Space', 'Alt+Shift+H']
@@ -453,15 +486,35 @@ app.whenReady().then(() => {
     const res = await dialog.showOpenDialog({
       title: 'Select Indian Document or Image for Sarvam Vision',
       properties: ['openFile'],
-      filters: [
-        { name: 'Documents & Images', extensions: ['pdf', 'png', 'jpg', 'jpeg', 'webp'] },
-      ],
+      filters: [{ name: 'Documents & Images', extensions: ['pdf', 'png', 'jpg', 'jpeg', 'webp'] }],
     })
     if (res.canceled || res.filePaths.length === 0) return null
     const filePath = res.filePaths[0]
     const stat = await fs.promises.stat(filePath)
     if (stat.size > 25 * 1024 * 1024) {
       throw new Error('Document exceeds 25 MB limit')
+    }
+    const buf = await fs.promises.readFile(filePath)
+    return {
+      name: path.basename(filePath),
+      mimeType: guessMimeType(filePath),
+      bytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+    }
+  })
+
+  ipcMain.handle('orb:pick-audio', async (): Promise<PickedAudioFile | null> => {
+    const res = await dialog.showOpenDialog({
+      title: 'Select 10–15s Voice Reference Audio for Sarvam Instant Voice Cloning',
+      properties: ['openFile'],
+      filters: [
+        { name: 'Audio Files', extensions: ['wav', 'mp3', 'm4a', 'ogg', 'flac', 'webm'] },
+      ],
+    })
+    if (res.canceled || res.filePaths.length === 0) return null
+    const filePath = res.filePaths[0]
+    const stat = await fs.promises.stat(filePath)
+    if (stat.size > 25 * 1024 * 1024) {
+      throw new Error('Audio file exceeds 25 MB limit')
     }
     const buf = await fs.promises.readFile(filePath)
     return {
@@ -478,6 +531,12 @@ app.whenReady().then(() => {
 
   ipcMain.on('orb:show', () => showOverlay())
   ipcMain.on('orb:hide', () => hideOverlay())
+  ipcMain.on('orb:focus', () => {
+    if (!win || win.isDestroyed()) return
+    showOverlay()
+    win.setIgnoreMouseEvents(false)
+    win.focus()
+  })
 
   ipcMain.on('orb:drag', (_ev, { dx, dy }: { dx: number; dy: number }) => {
     if (!win || win.isDestroyed()) return
