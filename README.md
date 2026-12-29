@@ -31,7 +31,7 @@
 **Titli (तितली)** is a **zero-GPU, full-duplex pan-Indian desktop voice OS agent** that lives as a glowing, click-through holographic butterfly in the corner of your screen.
 
 - **Speak naturally in 22 Indian languages & code-mixed speech** — Hinglish, Tanglish, Benglish, Marathish, Tenglish, and Indian English with automatic language detection every turn.
-- **Clone any voice in 12 seconds** — record live from your mic or drag-and-drop an audio clip onto the butterfly to hot-switch Titli into that voice with no local GPU.
+- **Clone your voice totally hands-free in 12 seconds** — just say *"Clone my voice"* (or *"Meri aawaz clone karo"*), speak naturally during the live HUD countdown, and hear Titli immediately reply in your own voice with no local GPU (or drag-and-drop any audio clip).
 - **True full-duplex barge-in & OS control** — interrupt mid-sentence, drop a PDF/bill to hear it explained aloud in your mother tongue, and approve real desktop commands by voice.
 - **Runs on any laptop** — 1 lightweight Python venv, 1 `SARVAM_API_KEY`, zero PyTorch/CUDA setup.
 
@@ -49,7 +49,7 @@ Titli uses **7 Sarvam AI products** end-to-end through a single `SARVAM_API_KEY`
 | :-: | :--- | :--- | :--- | :---: |
 | **1** | **Saaras v4 STT** | `saaras:v4` (`codemix`, `unknown`) | Auto-detects & transcribes **22 Indian languages + EN-IN** and emits live `language_code` | `~715 ms` |
 | **2** | **Bulbul v4 Flash TTS** | `bulbul:v4-flash` (`wss://.../text-to-speech/ws`) | Streams native **`24 kHz linear16` PCM** across 11 languages with dynamic `(language, style)` personas | `24 kHz WS` |
-| **3** | **Instant Voice Cloning** | `/voices/create` + `wss://.../voices/clone/ws` | Clones any voice from a **12s mic recording or audio drop** & streams 24 kHz PCM with barge-in | `~529 ms` |
+| **3** | **Instant Voice Cloning** | `/voices/create` + `wss://.../voices/clone/ws` | **Hands-free** (*"Clone my voice"*) or drag-and-drop 12s voice cloning -> streams 24 kHz PCM with barge-in | `~529 ms` |
 | **4** | **Sarvam 105B Conversations** | `sarvam-105b-conversations` (`/v2/chat/completions`) | Zero-reasoning-lag conversational brain with SSE streaming & native function/tool calling | `~702 ms` |
 | **5** | **Sarvam Prism** | `sarvam-prism` (`POST /v2/systemone`) | **Zero-output-token** probability decision gate for multilingual approvals (*"haan bhai chala de"*) & dismissals | `~519 ms` |
 | **6** | **Sarvam Vision** | `sarvam-vision` (`/doc-ai/v1/job/parse`) | Drag-and-drop PDF/image OCR (bills, prescriptions, forms) -> explained aloud in your language | Async Job |
@@ -64,7 +64,7 @@ Titli uses **7 Sarvam AI products** end-to-end through a single `SARVAM_API_KEY`
 | **Hardware Required** | 8 GB NVIDIA RTX GPU + CUDA + PyTorch | **0 GB VRAM** — runs on any laptop |
 | **Python Setup** | Multiple conflicting conda environments | **1 lightweight Python 3.11+ venv** |
 | **Indian STT & Code-Mixing** | 1–3 languages, Whisper mis-detects Hindi | **22 Indian languages + EN-IN** (`saaras:v4` `codemix`) |
-| **Voice Cloning** | Heavy local DiT checkpoints & tuning | **12-second zero-GPU Instant Cloning** right in the HUD |
+| **Voice Cloning** | Heavy local DiT checkpoints & tuning | **Hands-free 12-second Instant Cloning** (*"Clone my voice"*) or drag-and-drop |
 | **Language Switching** | Manual voice/model reload | **Auto-detected per turn** -> live native-script badge & voice routing |
 | **Multilingual Voice Approvals** | Brittle English regex lists | **Sarvam Prism (`/v2/systemone`)** calibrated intent probabilities |
 | **Document Understanding** | External OCR pipeline | **Drag-and-drop Sarvam Vision** onto the butterfly |
@@ -150,9 +150,13 @@ python -m pytest -v server\tests
 
 ## One-Click & Hands-Free 12-Second Instant Voice Cloning
 
-Clone any voice directly from the floating butterfly — **no GPU, no restart**:
+Clone any voice directly from the floating butterfly — **no GPU, no restart, no clicking required**:
 
-1. **Totally Hands-Free by Voice:** Just say **"Clone my voice"** (or **"Clone my voice as Manish"**, **"Meri aawaz clone karo"**, **"मेरी आवाज़ क्लोन करो"**). Titli prompts you aloud, records 12 seconds automatically with a live HUD countdown bar, clones your voice via Sarvam AI, and immediately replies in your newly cloned voice — zero clicks needed.
+1. **Totally Hands-Free by Voice:** Just say any trigger phrase (configured in `config.yaml`):
+   - `"Clone my voice"` / `"Hey Titli, clone my voice"` / `"Copy my voice"` / `"Speak in my voice"`
+   - `"Clone my voice as Manish"` *(automatically names your cloned voice profile)*
+   - `"Meri aawaz clone karo"` / `"मेरी आवाज़ क्लोन करो"` / `"मेरी आवाज़ में बोलो"`
+   - Titli speaks a short cue, waits for playback to drain (preventing speaker echo), opens a live **12-second countdown & mic meter** in the floating HUD while bypassing VAD pauses, uploads the denoised WAV to Sarvam (`POST /voices/create`), hot-activates `sarvam_clone`, and **immediately greets you back in your newly cloned voice**.
 2. **Or Record / Drop Audio Manually:** Right-click the butterfly tray icon -> **Clone a Voice (Mic / Audio)...** to record a 12-second sample, or **drag-and-drop a `.wav` / `.mp3` / `.m4a` / `.ogg` / `.flac`** onto Titli.
 3. **Sync Across Sessions:** Use Tray -> **Sync Sarvam Cloned Voices** anytime to pull previously cloned voices from your Sarvam workspace into the Voice Profile menu.
 
@@ -190,8 +194,8 @@ python scripts\demo_cli.py speak --voice clone_my_voice --text "Namaste! Main aa
 
 1. **`0:00 – 0:20` · Code-Mixed Hinglish Turn** *(Saaras v4 + Sarvam 105B Conversations + Bulbul v4 Flash)*
    Press `Alt+Space` -> say *"Hey Titli, kal subah ka ek short workout plan bana do, ekdum energetic tone mein."* Watch the `हिन्दी (hi-IN)` badge light up and the butterfly flutter at 60 fps as 24 kHz audio streams back.
-2. **`0:20 – 0:45` · Live 12-Second Instant Voice Clone** *(Sarvam Instant Voice Cloning)*
-   Record 12s right in the HUD (or drop a `.wav` onto the butterfly) -> click **Clone & Activate** -> Titli greets you in that exact cloned voice with zero restart.
+2. **`0:20 – 0:45` · Hands-Free 12-Second Instant Voice Clone** *(Sarvam Instant Voice Cloning)*
+   Without touching the mouse, say *"Clone my voice as Manish"* (or *"Meri aawaz clone karo"*) -> wait for Titli's spoken cue -> speak naturally for 12 seconds as the HUD countdown runs -> Titli hot-activates your voice and greets you back in your own cloned voice with zero restart.
 3. **`0:45 – 1:05` · Mid-Conversation Language Switch + Full-Duplex Barge-In**
    Speak in Tamil (*"இப்போது இதை சுருக்கமாக தமிழில் சொல்லுங்கள்"*), then interrupt Titli mid-sentence (*"Wait, bas teen points mein batao!"*) to showcase instant `BargeInDetector` -> `audio_clear` + run cancellation.
 4. **`1:05 – 1:35` · Drag-and-Drop Indian Document Explaining** *(Sarvam Vision + Mayura Translate)*
@@ -207,7 +211,7 @@ Titli runs as two lightweight loopback processes — a **Zero-GPU FastAPI Voice 
 
 | Stage | Component | What Happens |
 | :--- | :--- | :--- |
-| **1. Capture & Wake** | Electron AudioWorklet + `UtteranceVAD` / `BargeInDetector` | Auto-selects Microphone Array -> streams `16 kHz s16le` PCM frames; detects speech endpoints and mid-sentence barge-in |
+| **1. Capture & Wake** | Electron AudioWorklet + `UtteranceVAD` / `BargeInDetector` | Auto-selects Microphone Array -> streams `16 kHz s16le` PCM frames; detects speech endpoints, mid-sentence barge-in, and hands-free 12s voice-clone capture (bypassing VAD pauses) |
 | **2. Understand & Gate** | **Saaras v4** + **Sarvam Prism (`/v2/systemone`)** | Transcribes 22 Indian languages (`codemix`) with auto `language_code` -> updates live native-script HUD badge; Prism classifies multilingual approvals/dismissals with 0 output tokens |
 | **3. Think & Act** | **Sarvam 105B Conversations** *(or **Hermes OS Agent**)* + **Sarvam Vision** + **Mayura** | Streams SSE tokens and executes native tools (parse dropped PDFs/bills via Vision, translate via Mayura, or run voice-approved OS commands via Hermes) |
 | **4. Speak & Animate** | `ClauseChunker` -> **Bulbul v4 Flash** *(or **Instant Voice Clone**)* -> WebGL2 Butterfly | Chunks clauses (including Indic `।`), streams `24 kHz linear16` PCM over WS, drives 60 fps FFT wingbeat flutter, and sends anti-echo `audio_playback_done` |
