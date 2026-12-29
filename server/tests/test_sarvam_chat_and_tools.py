@@ -522,3 +522,93 @@ def test_sarvam_chat_find_and_read_local_files_and_security(tmp_path: Path) -> N
         await agent.unload()
 
     asyncio.run(_run())
+
+
+def test_sarvam_chat_web_search_and_weather_tools() -> None:
+    def web_handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        if "bing.com" in host:
+            xml = (
+                '<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel>'
+                "<item><title>Sarvam AI Official Site</title>"
+                "<link>https://www.sarvam.ai</link>"
+                "<description>India full-stack sovereign AI platform.</description></item>"
+                "</channel></rss>"
+            )
+            return httpx.Response(200, text=xml)
+        if "news.google.com" in host:
+            xml = (
+                '<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel>'
+                "<item><title>Sarvam AI announces new funding</title>"
+                "<link>https://news.example/sarvam</link>"
+                "<description><b>Breaking</b> news from Bengaluru.</description>"
+                "<pubDate>Tue, 29 Dec 2026 10:00:00 GMT</pubDate></item>"
+                "</channel></rss>"
+            )
+            return httpx.Response(200, text=xml)
+        if "wikipedia.org" in host:
+            return httpx.Response(
+                200,
+                json={
+                    "query": {
+                        "search": [
+                            {
+                                "title": "Sarvam AI",
+                                "snippet": "Indian <span class='searchmatch'>AI</span> company.",
+                            }
+                        ]
+                    }
+                },
+            )
+        if "geocoding-api.open-meteo.com" in host:
+            return httpx.Response(
+                200,
+                json={
+                    "results": [
+                        {
+                            "name": "Bengaluru",
+                            "admin1": "Karnataka",
+                            "country": "India",
+                            "latitude": 12.97,
+                            "longitude": 77.59,
+                        }
+                    ]
+                },
+            )
+        if "api.open-meteo.com" in host:
+            return httpx.Response(
+                200,
+                json={
+                    "current": {
+                        "temperature_2m": 24.5,
+                        "apparent_temperature": 25.0,
+                        "relative_humidity_2m": 62,
+                        "wind_speed_10m": 11.2,
+                        "weather_code": 2,
+                        "time": "2026-12-29T23:30",
+                    }
+                },
+            )
+        return httpx.Response(404, text="not found")
+
+    async def _run() -> None:
+        agent = SarvamChatAgent()
+        await agent.load({"api_key": TEST_SARVAM_KEY})
+        agent._web_client = make_mock_httpx_client(web_handler)
+
+        res = await agent.tool_web_search("Sarvam AI", category="news", max_results=5)
+        assert res["count"] == 3
+        sources = [r["source"] for r in res["results"]]
+        assert sources[0] == "google_news"
+        assert "bing" in sources
+        assert "wikipedia" in sources
+        assert "<b>" not in res["results"][0]["snippet"]
+
+        wx = await agent.tool_get_weather("Bengaluru")
+        assert wx["location"] == "Bengaluru, Karnataka, India"
+        assert wx["temperature_c"] == 24.5
+        assert wx["condition"] == "Partly cloudy"
+
+        await agent.unload()
+
+    asyncio.run(_run())

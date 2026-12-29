@@ -16,13 +16,16 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+import html as html_lib
 import json
 import logging
 import mimetypes
 import os
 import re
 import time
+from urllib.parse import quote_plus
 import uuid
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -46,6 +49,9 @@ DEFAULT_SYSTEM_PROMPT = (
     "You are Titli (तितली), a warm, crisp Pan-Indian desktop voice assistant powered by Sarvam AI. "
     "Keep replies concise and natural for spoken playback (1-3 short sentences unless asked for detail). "
     "Never use markdown tables, raw URLs, or verbose code blocks when speaking aloud. "
+    "You have live internet access via web_search (for current news, cricket/sports, prices, facts, "
+    "and general web queries) and get_weather (for real-time weather in any city). Always call web_search "
+    "or get_weather for live/current questions — never tell the user you cannot search the web. "
     "When the user asks to read, summarize, explain, or find any file, PDF, bill, paper, image, or note "
     "on their computer (for example on Desktop, Downloads, Documents, or in the current folder), NEVER ask "
     "them to dictate a full file path — immediately call find_local_files first to locate it, then call "
@@ -74,11 +80,88 @@ _SKIP_SEARCH_DIRS: frozenset[str] = frozenset(
     {".git", "node_modules", "__pycache__", ".pytest_cache", ".venv", "venv", "dist", "dist-electron", ".ssh"}
 )
 _TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9\u0900-\u0dff]+", flags=re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WEB_USER_AGENT = "TitliVoiceAgent/0.2 (+https://github.com/GayenManish07/Titli)"
+_WMO_WEATHER_CODES: dict[int, str] = {
+    0: "Clear sky",
+    1: "Mainly clear",
+    2: "Partly cloudy",
+    3: "Overcast",
+    45: "Fog",
+    48: "Depositing rime fog",
+    51: "Light drizzle",
+    53: "Moderate drizzle",
+    55: "Dense drizzle",
+    61: "Light rain",
+    63: "Moderate rain",
+    65: "Heavy rain",
+    71: "Light snow",
+    73: "Moderate snow",
+    75: "Heavy snow",
+    80: "Rain showers",
+    81: "Moderate rain showers",
+    82: "Heavy rain showers",
+    95: "Thunderstorm",
+    96: "Thunderstorm with hail",
+    99: "Severe thunderstorm with hail",
+}
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 MAX_DOC_BYTES = 25 * 1024 * 1024  # 25 MB
 MAX_TEXT_BYTES = 5 * 1024 * 1024  # 5 MB
 
 SARVAM_TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": (
+                "Search the live internet for up-to-date news, facts, sports scores, tech releases, "
+                "or general information (combines Bing Web Search, Google News India, and Wikipedia). "
+                "Use this whenever the user asks for current events or live web info."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Search query in English or Indian language.",
+                    },
+                    "category": {
+                        "type": "string",
+                        "enum": ["general", "news"],
+                        "description": "Use 'news' for breaking/latest headlines, 'general' for all other searches.",
+                        "default": "general",
+                    },
+                    "max_results": {
+                        "type": "integer",
+                        "description": "Maximum number of results to return (1-10).",
+                        "default": 6,
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": (
+                "Get real-time current weather (temperature, feels-like, humidity, wind, conditions) "
+                "for any city in India or worldwide."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "city": {
+                        "type": "string",
+                        "description": "City name (e.g. 'Bengaluru', 'Mumbai', 'New Delhi', 'Kolkata').",
+                    },
+                },
+                "required": ["city"],
+            },
+        },
+    },
     {
         "type": "function",
         "function": {
@@ -333,6 +416,7 @@ class SarvamChatAgentBackend(AgentBackend):
         self._allowed_doc_dirs: list[Path] = []
 
         self._client: httpx.AsyncClient | None = None
+        self._web_client: httpx.AsyncClient | None = None
         self._sessions: dict[str, list[dict[str, Any]]] = {}
         self._active_runs: dict[str, asyncio.Event] = {}
 
@@ -374,6 +458,11 @@ class SarvamChatAgentBackend(AgentBackend):
             base_url=self._base_url,
             timeout=httpx.Timeout(connect=10.0, read=self._timeout_s, write=30.0, pool=10.0),
         )
+        self._web_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=6.0, read=12.0, write=10.0, pool=6.0),
+            follow_redirects=True,
+            headers={"User-Agent": _WEB_USER_AGENT},
+        )
 
         if is_placeholder_key(self._api_key):
             logger.warning(
@@ -393,6 +482,9 @@ class SarvamChatAgentBackend(AgentBackend):
         if self._client is not None:
             await self._client.aclose()
             self._client = None
+        if self._web_client is not None:
+            await self._web_client.aclose()
+            self._web_client = None
 
     def clear_session(self, session_id: str | None = None) -> None:
         sid = session_id or self._default_session_id
@@ -411,7 +503,8 @@ class SarvamChatAgentBackend(AgentBackend):
         }
 
     def _build_system_message(self, system_prefix: str, language_code: str | None) -> str:
-        parts = [self._system_prompt]
+        today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        parts = [self._system_prompt, f"Current date (UTC): {today_str}."]
         if system_prefix and system_prefix.strip():
             parts.append(system_prefix.strip())
         norm_lang = normalize_language_code(language_code) if language_code else "unknown"
@@ -615,8 +708,190 @@ class SarvamChatAgentBackend(AgentBackend):
         return resolved
 
     # ------------------------------------------------------------------
-    # Built-in Local Discovery & Sarvam Tools
+    # Built-in Live Web Search, Weather, Local Discovery & Sarvam Tools
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _clean_html_text(raw: str) -> str:
+        cleaned = _HTML_TAG_RE.sub(" ", html_lib.unescape(raw or ""))
+        return re.sub(r"\s+", " ", cleaned).strip()
+
+    async def tool_web_search(
+        self,
+        query: str,
+        category: str = "general",
+        max_results: int = 6,
+    ) -> dict[str, Any]:
+        """Search live web via zero-key public RSS/JSON APIs (Bing RSS, Google News India, Wikipedia)."""
+        q = (query or "").strip()
+        if not q:
+            raise ValueError("query must be non-empty")
+        cap = max(1, min(10, int(max_results or 6)))
+        cat = (category or "general").strip().lower()
+        web = self._web_client
+        owns_web = web is None
+        if web is None:
+            web = httpx.AsyncClient(
+                timeout=10.0,
+                follow_redirects=True,
+                headers={"User-Agent": _WEB_USER_AGENT},
+            )
+
+        async def _bing_rss() -> list[dict[str, str]]:
+            url = f"https://www.bing.com/search?q={quote_plus(q)}&format=rss"
+            r = await web.get(url)
+            if r.status_code != 200 or not r.text.strip():
+                return []
+            root = ET.fromstring(r.text)
+            out: list[dict[str, str]] = []
+            for item in root.findall(".//item")[:cap]:
+                title = self._clean_html_text(item.findtext("title") or "")
+                snippet = self._clean_html_text(item.findtext("description") or "")
+                link = (item.findtext("link") or "").strip()
+                pub = (item.findtext("pubDate") or "").strip()
+                if title:
+                    out.append(
+                        {"source": "bing", "title": title, "snippet": snippet[:280], "url": link, "published": pub}
+                    )
+            return out
+
+        async def _gnews_rss() -> list[dict[str, str]]:
+            url = f"https://news.google.com/rss/search?q={quote_plus(q)}&hl=en-IN&gl=IN&ceid=IN:en"
+            r = await web.get(url)
+            if r.status_code != 200 or not r.text.strip():
+                return []
+            root = ET.fromstring(r.text)
+            out: list[dict[str, str]] = []
+            for item in root.findall(".//item")[:cap]:
+                title = self._clean_html_text(item.findtext("title") or "")
+                snippet = self._clean_html_text(item.findtext("description") or "")
+                link = (item.findtext("link") or "").strip()
+                pub = (item.findtext("pubDate") or "").strip()
+                if title:
+                    out.append(
+                        {
+                            "source": "google_news",
+                            "title": title,
+                            "snippet": snippet[:280],
+                            "url": link,
+                            "published": pub,
+                        }
+                    )
+            return out
+
+        async def _wikipedia() -> list[dict[str, str]]:
+            url = (
+                "https://en.wikipedia.org/w/api.php"
+                f"?action=query&list=search&srsearch={quote_plus(q)}&srlimit=3&format=json"
+            )
+            r = await web.get(url)
+            if r.status_code != 200:
+                return []
+            data = r.json()
+            out: list[dict[str, str]] = []
+            for entry in (data.get("query") or {}).get("search") or []:
+                title = str(entry.get("title") or "").strip()
+                snippet = self._clean_html_text(str(entry.get("snippet") or ""))
+                if title:
+                    out.append(
+                        {
+                            "source": "wikipedia",
+                            "title": title,
+                            "snippet": snippet[:280],
+                            "url": f"https://en.wikipedia.org/wiki/{quote_plus(title.replace(' ', '_'))}",
+                            "published": "",
+                        }
+                    )
+            return out
+
+        try:
+            raw_batches = await asyncio.gather(
+                _bing_rss(),
+                _gnews_rss(),
+                _wikipedia(),
+                return_exceptions=True,
+            )
+            bing_res = raw_batches[0] if isinstance(raw_batches[0], list) else []
+            news_res = raw_batches[1] if isinstance(raw_batches[1], list) else []
+            wiki_res = raw_batches[2] if isinstance(raw_batches[2], list) else []
+
+            if cat == "news":
+                ordered = news_res[:4] + bing_res[:3] + wiki_res[:1]
+            else:
+                ordered = bing_res[:3] + news_res[:3] + wiki_res[:2]
+
+            seen_titles: set[str] = set()
+            merged: list[dict[str, str]] = []
+            for item in ordered:
+                key = item["title"].lower()[:60]
+                if key in seen_titles:
+                    continue
+                seen_titles.add(key)
+                merged.append(item)
+                if len(merged) >= cap:
+                    break
+
+            return {
+                "query": q,
+                "category": cat,
+                "count": len(merged),
+                "results": merged,
+            }
+        finally:
+            if owns_web:
+                await web.aclose()
+
+    async def tool_get_weather(self, city: str) -> dict[str, Any]:
+        """Fetch live current weather for ``city`` via Open-Meteo (zero API key)."""
+        clean_city = (city or "").strip()
+        if not clean_city:
+            raise ValueError("city must be non-empty")
+        web = self._web_client
+        owns_web = web is None
+        if web is None:
+            web = httpx.AsyncClient(
+                timeout=10.0,
+                follow_redirects=True,
+                headers={"User-Agent": _WEB_USER_AGENT},
+            )
+        try:
+            geo_resp = await web.get(
+                f"https://geocoding-api.open-meteo.com/v1/search?name={quote_plus(clean_city)}&count=1&language=en&format=json"
+            )
+            if geo_resp.status_code != 200:
+                raise RuntimeError(f"Weather geocoding failed (HTTP {geo_resp.status_code})")
+            geo_results = (geo_resp.json().get("results") or [])
+            if not geo_results:
+                raise ValueError(f"Could not find location {clean_city!r}")
+            loc = geo_results[0]
+            lat = loc["latitude"]
+            lon = loc["longitude"]
+            place_name = ", ".join(
+                str(p) for p in (loc.get("name"), loc.get("admin1"), loc.get("country")) if p
+            )
+
+            wx_resp = await web.get(
+                "https://api.open-meteo.com/v1/forecast"
+                f"?latitude={lat}&longitude={lon}"
+                "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m"
+                "&timezone=auto"
+            )
+            if wx_resp.status_code != 200:
+                raise RuntimeError(f"Weather forecast failed (HTTP {wx_resp.status_code})")
+            cur = wx_resp.json().get("current") or {}
+            wcode = int(cur.get("weather_code", 0))
+            return {
+                "location": place_name,
+                "temperature_c": cur.get("temperature_2m"),
+                "feels_like_c": cur.get("apparent_temperature"),
+                "humidity_pct": cur.get("relative_humidity_2m"),
+                "wind_kmh": cur.get("wind_speed_10m"),
+                "condition": _WMO_WEATHER_CODES.get(wcode, f"Weather code {wcode}"),
+                "observed_at": cur.get("time", ""),
+            }
+        finally:
+            if owns_web:
+                await web.aclose()
 
     async def tool_find_local_files(
         self,
@@ -917,7 +1192,17 @@ class SarvamChatAgentBackend(AgentBackend):
     async def _execute_tool(self, name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
         """Dispatch a built-in Sarvam tool call and return ``(json_result, is_error)``."""
         try:
-            if name == "find_local_files":
+            if name == "web_search":
+                res = await self.tool_web_search(
+                    query=str(arguments.get("query") or ""),
+                    category=str(arguments.get("category") or "general"),
+                    max_results=int(arguments.get("max_results") or 6),
+                )
+            elif name == "get_weather":
+                res = await self.tool_get_weather(
+                    city=str(arguments.get("city") or ""),
+                )
+            elif name == "find_local_files":
                 res = await self.tool_find_local_files(
                     query=str(arguments.get("query") or ""),
                     folder=str(arguments.get("folder") or "all"),
