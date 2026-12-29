@@ -23,23 +23,32 @@ _THINK_OPEN_RE = re.compile(rf"<(?:{_THINK_ALT})(?=[\s>]|$)", flags=re.IGNORECAS
 _CODE_FENCE_RE = re.compile(r"```.*?```", flags=re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_RAW_URL_RE = re.compile(r"\b(?:https?://|www\.)\S+", flags=re.IGNORECASE)
 _MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+", flags=re.MULTILINE)
-_MD_BULLET_RE = re.compile(r"^\s*[-*+]\s+", flags=re.MULTILINE)
+_MD_BULLET_RE = re.compile(r"^\s*(?:[-*+•▪◦‣])\s+", flags=re.MULTILINE)
 _MD_EMPHASIS_RE = re.compile(r"(\*{1,3}|_{1,3})(.+?)\1")
+_STRAY_MD_MARKERS_RE = re.compile(r"\*{1,3}|_{2,3}")
 _WHITESPACE_RE = re.compile(r"\s+")
 
 _FIRST_CLAUSE_RE = re.compile(r"(?<=[,;:—.!?।॥])(?:\s+|\n)|(?:\n\n)")
 _SENTENCE_RE = re.compile(r"(?<=[.!?।॥])(?:\s+|\n)|(?:\n\n)")
 
 
+def has_speakable_text(text: str) -> bool:
+    """Return True when ``text`` contains at least one Unicode letter or digit."""
+    return any(ch.isalnum() for ch in (text or ""))
+
+
 def clean_text_for_speech(text: str) -> str:
-    """Strip markdown / code noise while preserving Indic and Latin spoken punctuation."""
+    """Strip markdown / code / raw URL noise while preserving Indic and Latin spoken punctuation."""
     s = _CODE_FENCE_RE.sub(" ", text)
     s = _MD_LINK_RE.sub(r"\1", s)
+    s = _RAW_URL_RE.sub(" ", s)
     s = _INLINE_CODE_RE.sub(r"\1", s)
     s = _MD_HEADING_RE.sub("", s)
     s = _MD_BULLET_RE.sub("", s)
     s = _MD_EMPHASIS_RE.sub(r"\2", s)
+    s = _STRAY_MD_MARKERS_RE.sub("", s)
     s = s.replace("\u00a0", " ")
     s = _WHITESPACE_RE.sub(" ", s).strip()
     return s

@@ -335,32 +335,53 @@ class BargeInDetector:
         rms_threshold: float = 1400.0,
         min_ms: float = 220.0,
         grace_ms: float = 350.0,
+        adaptive_echo_guard: bool = False,
+        echo_margin: float = 1.8,
     ) -> None:
         self.sample_rate = sample_rate
         self.rms_threshold = rms_threshold
         self.min_ms = min_ms
         self.grace_ms = grace_ms
+        self.adaptive_echo_guard = adaptive_echo_guard
+        self.echo_margin = max(1.0, float(echo_margin))
         self._elapsed_ms = 0.0
         self._voiced_ms = 0.0
+        self._echo_peak_rms = 0.0
+        self.last_rms = 0.0
+
+    @property
+    def effective_threshold(self) -> float:
+        """Current barge-in RMS threshold after applying measured speaker echo margin."""
+        if not self.adaptive_echo_guard or self._echo_peak_rms <= 0.0:
+            return self.rms_threshold
+        return max(self.rms_threshold, self._echo_peak_rms * self.echo_margin)
 
     def reset(self) -> None:
         self._elapsed_ms = 0.0
         self._voiced_ms = 0.0
+        self._echo_peak_rms = 0.0
+        self.last_rms = 0.0
 
     def feed(self, pcm_int16: bytes) -> bool:
         if not pcm_int16:
             return False
         chunk_ms = (len(pcm_int16) / float(self.sample_rate * 2)) * 1000.0
+        rms = rms_int16(pcm_int16)
+        self.last_rms = rms
         if self._elapsed_ms < self.grace_ms:
             self._elapsed_ms += chunk_ms
+            # Measure acoustic speaker bleed during the grace window so laptop speakers
+            # playing full-scale Bulbul audio never self-trigger barge-in midway.
+            if self.adaptive_echo_guard and self._elapsed_ms >= 80.0 and rms > self._echo_peak_rms:
+                self._echo_peak_rms = rms
             return False
         self._elapsed_ms += chunk_ms
-        rms = rms_int16(pcm_int16)
-        if rms >= self.rms_threshold:
+        if rms >= self.effective_threshold:
             self._voiced_ms += chunk_ms
             if self._voiced_ms >= self.min_ms:
                 self._voiced_ms = 0.0
                 return True
         else:
-            self._voiced_ms = max(0.0, self._voiced_ms - chunk_ms * 0.5)
+            decay_factor = 1.0 if self.adaptive_echo_guard else 0.5
+            self._voiced_ms = max(0.0, self._voiced_ms - chunk_ms * decay_factor)
         return False

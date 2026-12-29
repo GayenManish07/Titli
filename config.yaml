@@ -138,8 +138,10 @@ turn:
   vad_silence_ms: 850             # End-of-speech pause (tight for low latency)
   max_utterance_s: 30.0
   barge_in_enabled: true
-  barge_in_rms_threshold: 1400    # Elevated echo-guard floor while speaking
-  barge_in_min_ms: 220
+  barge_in_rms_threshold: 4200    # Elevated echo-guard floor above full-scale Bulbul speaker output
+  barge_in_min_ms: 360            # Sustained speech required so speaker transients never cut TTS
+  barge_in_grace_ms: 600          # Initial echo-calibration & speaker-onset grace window
+  barge_in_echo_guard: true       # Dynamically adapts barge-in floor above measured speaker bleed
   idle_dismiss_s: 20.0            # Auto-hide overlay after 20s idle in wake_continuous mode
   dismiss_phrases:
     - "sleep"

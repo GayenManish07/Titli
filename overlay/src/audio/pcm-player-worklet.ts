@@ -1,7 +1,7 @@
 /**
  * Gapless PCM playback AudioWorkletProcessor with end-of-turn drain signaling.
  *
- * Uses a 60-second ring buffer scaled to the AudioContext's actual sampleRate (24 kHz Bulbul),
+ * Uses a 120-second ring buffer scaled to the AudioContext's actual sampleRate (24 kHz Bulbul),
  * drains trailing short chunks cleanly on `{ type: 'eof', turnId }`, notifies the
  * main thread via `{ type: 'drained', turnId }` once audible playback actually finishes,
  * and supports instant 0 ms flush on barge-in via `{ type: 'clear' }`.
@@ -10,8 +10,8 @@ export const PCM_PLAYER_WORKLET_CODE = `
 class HermesPcmPlayerProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.capacity = Math.max(24000, Math.round(sampleRate * 60));
-    this.prebuffer = Math.max(128, Math.round(sampleRate * 0.02));
+    this.capacity = Math.max(24000, Math.round(sampleRate * 120));
+    this.prebuffer = Math.max(256, Math.round(sampleRate * 0.04));
     this.ring = new Float32Array(this.capacity);
     this.readPos = 0;
     this.writePos = 0;

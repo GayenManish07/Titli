@@ -32,7 +32,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from .audio_utils import pcm_to_wav_bytes, rms_int16
-from .chunker import ClauseChunker
+from .chunker import ClauseChunker, has_speakable_text
 from .config import SARVAM_LANGUAGES, get_language_info, is_placeholder_key, normalize_language_code
 from .interfaces.agent import AgentEventType
 from .registry import ModuleRegistry
@@ -250,6 +250,9 @@ class VoiceSessionOrchestrator:
         self.barge_in = BargeInDetector(
             rms_threshold=float(turn_cfg.get("barge_in_rms_threshold", 1400.0)),
             min_ms=float(turn_cfg.get("barge_in_min_ms", 220.0)),
+            grace_ms=float(turn_cfg.get("barge_in_grace_ms", 350.0)),
+            adaptive_echo_guard=bool(turn_cfg.get("barge_in_echo_guard", False)),
+            echo_margin=float(turn_cfg.get("barge_in_echo_margin", 1.8)),
         )
         self.idle_dismiss_s: float = float(turn_cfg.get("idle_dismiss_s", 20.0))
         self.dismiss_phrases: list[str] = list(
@@ -718,7 +721,11 @@ class VoiceSessionOrchestrator:
         # 3. Speaking -> barge-in monitor
         if self.state == "speaking":
             if self.barge_in_enabled and self.barge_in.feed(pcm_int16):
-                logger.info("Barge-in triggered by user speech")
+                logger.info(
+                    "Barge-in triggered by user speech (rms=%.0f >= threshold=%.0f)",
+                    self.barge_in.last_rms,
+                    self.barge_in.effective_threshold,
+                )
                 await self._cancel_active_turn(notify_audio_clear=True)
                 self._last_activity_ts = time.monotonic()
                 self.vad.reset()
@@ -1348,80 +1355,129 @@ class VoiceSessionOrchestrator:
             nonlocal audio_started, tts_ttfa_ms, pcm_bytes_sent, audio_sample_rate, turn_style
             engine = None
             voice = None
+            resolved_registry_vid: str | None = None
+            turn_stream: Any = None
             known_styles = set(_DEFAULT_STYLE_TAGS)
+            consecutive_errors = 0
 
-            while not cancel.is_set():
-                clause = await tts_queue.get()
-                if clause is None:
-                    break
-                if cancel.is_set():
-                    break
-                # Resolve TTS lazily on first clause so mid-turn switch_voice tools take effect immediately
-                if engine is None or voice is None:
-                    try:
-                        engine, voice = self.registry.resolve_tts()
-                        if not engine.is_ready() and voice.engine in self.registry.tts_engines:
-                            with contextlib.suppress(Exception):
-                                engine = await self.registry.ensure_tts_loaded(voice.engine)
-                        if isinstance(voice.params.get("styles"), dict):
-                            known_styles.update(str(k).strip().lower() for k in voice.params["styles"].keys())
-                        audio_sample_rate = engine.sample_rate
-                    except Exception as exc:
-                        logger.exception("TTS resolution failed: %s", exc)
-                        await self.send_json({"type": "error", "message": f"TTS unavailable: {exc}"})
-                        return
-                m = _LEADING_STYLE_TAG_RE.match(clause)
-                if m and m.group(1).strip().lower() in known_styles:
-                    turn_style = m.group(1).strip().lower()
-                    clause = clause[m.end() :].strip()
-                    if not clause:
-                        continue
-                t_synth_start = time.perf_counter()
-                try:
-                    async for pcm in engine.stream_pcm(
-                        clause,
-                        voice,
-                        cancel=cancel,
-                        language_code=language_code,
-                        style=turn_style,
+            try:
+                while not cancel.is_set():
+                    clause = await tts_queue.get()
+                    if clause is None:
+                        break
+                    if cancel.is_set():
+                        break
+                    # Resolve TTS lazily (and re-resolve if mid-turn switch_voice changed voice)
+                    if (
+                        engine is None
+                        or voice is None
+                        or resolved_registry_vid != self.registry.active_voice_id
                     ):
-                        if cancel.is_set():
-                            break
-                        if not audio_started:
-                            audio_started = True
+                        try:
+                            new_engine, new_voice = self.registry.resolve_tts()
+                            if not new_engine.is_ready() and new_voice.engine in self.registry.tts_engines:
+                                with contextlib.suppress(Exception):
+                                    new_engine = await self.registry.ensure_tts_loaded(new_voice.engine)
+                            if engine is not new_engine and turn_stream is not None:
+                                await turn_stream.aclose()
+                                turn_stream = None
+                            engine = new_engine
+                            voice = new_voice
+                            resolved_registry_vid = self.registry.active_voice_id
+                            known_styles = set(_DEFAULT_STYLE_TAGS)
+                            if isinstance(voice.params.get("styles"), dict):
+                                known_styles.update(str(k).strip().lower() for k in voice.params["styles"].keys())
                             audio_sample_rate = engine.sample_rate
-                            tts_ttfa_ms = (time.perf_counter() - (t_first_clause or t_synth_start)) * 1000.0
-                            total_ttfa_ms = stt_ms + (time.perf_counter() - t_turn_start) * 1000.0
-                            self.barge_in.reset()
-                            await self.set_state("speaking")
-                            await self.send_json(
-                                {
-                                    "type": "audio_start",
-                                    "turn_id": turn_id,
-                                    "sample_rate": engine.sample_rate,
-                                    "channels": engine.channels,
-                                    "voice": voice.id,
-                                    "engine": engine.name,
-                                    "language": language_code,
-                                    "style": turn_style,
-                                }
+                            if turn_stream is None:
+                                open_stream = getattr(engine, "open_turn_stream", None)
+                                if callable(open_stream):
+                                    turn_stream = open_stream()
+                        except Exception as exc:
+                            logger.exception("TTS resolution failed: %s", exc)
+                            await self.send_json({"type": "error", "message": f"TTS unavailable: {exc}"})
+                            return
+
+                    m = _LEADING_STYLE_TAG_RE.match(clause)
+                    if m and m.group(1).strip().lower() in known_styles:
+                        turn_style = m.group(1).strip().lower()
+                        clause = clause[m.end() :].strip()
+                    if not has_speakable_text(clause):
+                        continue
+
+                    t_synth_start = time.perf_counter()
+                    try:
+                        if turn_stream is not None:
+                            pcm_iter = turn_stream.stream_clause(
+                                clause,
+                                voice,
+                                cancel=cancel,
+                                language_code=language_code,
+                                style=turn_style,
                             )
-                            await self.send_json(
-                                {
-                                    "type": "metrics",
-                                    "turn_id": turn_id,
-                                    "stt_ms": round(stt_ms, 1),
-                                    "llm_ttft_ms": round(llm_ttft_ms or 0.0, 1),
-                                    "tts_ttfa_ms": round(tts_ttfa_ms, 1),
-                                    "total_ttfa_ms": round(total_ttfa_ms, 1),
-                                }
+                        else:
+                            pcm_iter = engine.stream_pcm(
+                                clause,
+                                voice,
+                                cancel=cancel,
+                                language_code=language_code,
+                                style=turn_style,
                             )
-                        pcm_bytes_sent += len(pcm)
-                        await self.send_bytes(pcm)
-                except Exception as exc:
-                    logger.exception("TTS streaming chunk failed: %s", exc)
-                    await self.send_json({"type": "error", "message": f"TTS error: {exc}"})
-                    break
+
+                        clause_bytes = 0
+                        async for pcm in pcm_iter:
+                            if cancel.is_set():
+                                break
+                            if not audio_started:
+                                audio_started = True
+                                audio_sample_rate = engine.sample_rate
+                                tts_ttfa_ms = (time.perf_counter() - (t_first_clause or t_synth_start)) * 1000.0
+                                total_ttfa_ms = stt_ms + (time.perf_counter() - t_turn_start) * 1000.0
+                                self.barge_in.reset()
+                                await self.set_state("speaking")
+                                await self.send_json(
+                                    {
+                                        "type": "audio_start",
+                                        "turn_id": turn_id,
+                                        "sample_rate": engine.sample_rate,
+                                        "channels": engine.channels,
+                                        "voice": voice.id,
+                                        "engine": engine.name,
+                                        "language": language_code,
+                                        "style": turn_style,
+                                    }
+                                )
+                                await self.send_json(
+                                    {
+                                        "type": "metrics",
+                                        "turn_id": turn_id,
+                                        "stt_ms": round(stt_ms, 1),
+                                        "llm_ttft_ms": round(llm_ttft_ms or 0.0, 1),
+                                        "tts_ttfa_ms": round(tts_ttfa_ms, 1),
+                                        "total_ttfa_ms": round(total_ttfa_ms, 1),
+                                    }
+                                )
+                            elif self.state != "speaking":
+                                await self.set_state("speaking")
+                            clause_bytes += len(pcm)
+                            pcm_bytes_sent += len(pcm)
+                            await self.send_bytes(pcm)
+                        if clause_bytes > 0:
+                            consecutive_errors = 0
+                    except Exception as exc:
+                        consecutive_errors += 1
+                        logger.exception("TTS streaming chunk failed (attempt=%d): %s", consecutive_errors, exc)
+                        if turn_stream is not None:
+                            await turn_stream.aclose()
+                            open_stream = getattr(engine, "open_turn_stream", None)
+                            turn_stream = open_stream() if callable(open_stream) else None
+                        if not audio_started or consecutive_errors >= 2:
+                            await self.send_json({"type": "error", "message": f"TTS error: {exc}"})
+                        if consecutive_errors >= 2:
+                            break
+                        continue
+            finally:
+                if turn_stream is not None:
+                    await turn_stream.aclose()
 
             if audio_started and not cancel.is_set():
                 self._playback_turn_id = turn_id
@@ -1563,7 +1619,7 @@ class VoiceSessionOrchestrator:
             # (or barge-in/cancel fires, or bounded fallback timeout elapses) to prevent self-echo loops.
             if audio_started and not cancel.is_set() and not self._closed:
                 audio_dur_s = pcm_bytes_sent / float(max(1, audio_sample_rate * 2))
-                wait_timeout_s = min(65.0, max(2.0, audio_dur_s + 2.0))
+                wait_timeout_s = min(125.0, max(2.0, audio_dur_s + 2.0))
                 done_wait = asyncio.create_task(self._playback_done_event.wait())
                 cancel_wait = asyncio.create_task(cancel.wait())
                 try:

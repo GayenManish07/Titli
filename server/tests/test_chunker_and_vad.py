@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import make_silence_pcm_int16, make_sine_pcm_int16
-from hermes_sarvam.chunker import ClauseChunker, clean_text_for_speech
+from hermes_sarvam.chunker import ClauseChunker, clean_text_for_speech, has_speakable_text
 from hermes_sarvam.vad import (
     BargeInDetector,
     UtteranceVAD,
@@ -79,6 +79,20 @@ def test_clean_text_for_speech_removes_markdown() -> None:
     assert cleaned == "Heading Bold Sarvam AI with inline_code."
 
 
+def test_clean_text_for_speech_strips_urls_unmatched_stars_and_detects_speakable() -> None:
+    raw = "• **Breaking:** Check https://news.google.com/rss and www.example.com for details**"
+    cleaned = clean_text_for_speech(raw)
+    assert "**" not in cleaned
+    assert "https://" not in cleaned
+    assert "www.example.com" not in cleaned
+    assert "Breaking: Check" in cleaned
+
+    assert has_speakable_text("नमस्ते") is True
+    assert has_speakable_text("Hello 2026") is True
+    assert has_speakable_text("... — ✨") is False
+    assert has_speakable_text("   ") is False
+
+
 def test_utterance_vad_preroll_confirmation_and_silence_endpointing() -> None:
     vad = UtteranceVAD(
         sample_rate=16000,
@@ -142,6 +156,36 @@ def test_barge_in_detector_grace_period_and_sustained_energy() -> None:
     # Reset re-enables grace period
     det.reset()
     assert det.feed(loud_100ms) is False
+
+
+def test_barge_in_adaptive_echo_guard_blocks_speaker_bleed() -> None:
+    det = BargeInDetector(
+        sample_rate=16000,
+        rms_threshold=2000.0,
+        min_ms=250.0,
+        grace_ms=400.0,
+        adaptive_echo_guard=True,
+        echo_margin=1.8,
+    )
+    # Simulate loud speaker bleed (amp=4000 -> rms~2828) during the grace window
+    speaker_echo = make_sine_pcm_int16(0.1, sample_rate=16000, amplitude=4000)
+    quiet = make_silence_pcm_int16(0.1, sample_rate=16000)
+    for _ in range(4):
+        assert det.feed(speaker_echo) is False
+
+    # Effective threshold must have adapted above measured speaker echo (~2828 * 1.8 = ~5091)
+    assert det.effective_threshold > 5000.0
+
+    # Continued speaker bleed + intermittent spikes must NEVER cut speech off midway
+    for _ in range(12):
+        assert det.feed(speaker_echo) is False
+        assert det.feed(quiet) is False
+
+    # Deliberate loud close-mic user speech (amp=12000 -> rms~8485) sustained >= 250 ms still interrupts
+    user_speech = make_sine_pcm_int16(0.1, sample_rate=16000, amplitude=12000)
+    assert det.feed(user_speech) is False
+    assert det.feed(user_speech) is False
+    assert det.feed(user_speech) is True
 
 
 @pytest.mark.parametrize(

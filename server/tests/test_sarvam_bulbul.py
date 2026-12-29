@@ -283,3 +283,98 @@ def test_wav_bytes_to_pcm_int16_downmixes_stereo_and_resamples() -> None:
     pcm_24k = wav_bytes_to_pcm_int16(wav, target_sample_rate=24000)
     assert len(pcm_24k) == 4800
     assert len(pcm_24k) % 2 == 0
+
+
+def test_bulbul_persistent_turn_stream_reuses_single_ws_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pcm1 = make_sine_pcm_int16(0.1, sample_rate=24000)
+    pcm2 = make_sine_pcm_int16(0.12, sample_rate=24000)
+    pcm3 = make_sine_pcm_int16(0.1, sample_rate=24000)
+
+    # First persistent WS serves clauses 1 & 2, then errors on clause 3 so fallback kicks in
+    ws_persistent = FakeWebSocket(
+        incoming=[
+            json.dumps({"type": "audio", "data": {"audio": base64.b64encode(pcm1).decode("ascii")}}),
+            json.dumps({"type": "event", "data": {"event_type": "final"}}),
+            json.dumps({"type": "audio", "data": {"audio": base64.b64encode(pcm2).decode("ascii")}}),
+            json.dumps({"type": "event", "data": {"event_type": "final"}}),
+            RuntimeError("Simulated mid-turn socket drop"),
+        ]
+    )
+    # Fallback fresh WS fails too -> HTTP stream serves clause 3 cleanly
+    connector = FakeWSConnector([ws_persistent, RuntimeError("Fresh WS unavailable")])
+    monkeypatch.setattr("modules.tts.sarvam_bulbul.module.websockets.connect", connector)
+
+    def http_fallback_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/text-to-speech/stream":
+            return httpx.Response(200, content=pcm3)
+        return httpx.Response(404)
+
+    async def _run() -> None:
+        voice = _sample_voice()
+        mod = BulbulTTSModule()
+        await mod.load({"api_key": TEST_SARVAM_KEY}, {voice.id: voice})
+        await mod._client.aclose()  # type: ignore[union-attr]
+        mod._client = make_mock_httpx_client(http_fallback_handler)
+
+        stream = mod.open_turn_stream()
+        assert stream is not None
+        try:
+            out1 = b"".join([f async for f in stream.stream_clause("First sentence.", voice, language_code="hi-IN")])
+            out2 = b"".join([f async for f in stream.stream_clause("Second sentence.", voice, language_code="hi-IN")])
+            # Only 1 WS connection opened and only 1 config frame sent across both clauses!
+            assert len(connector.calls) == 1
+            assert [m["type"] for m in ws_persistent.sent_json] == [
+                "config",
+                "text",
+                "flush",
+                "text",
+                "flush",
+            ]
+            assert out1 == pcm1
+            assert out2 == pcm2
+
+            # Clause 3 drops persistent WS & fresh WS -> recovers automatically via HTTP stream
+            out3 = b"".join([f async for f in stream.stream_clause("Third sentence.", voice, language_code="hi-IN")])
+            assert out3 == pcm3
+        finally:
+            await stream.aclose()
+        await mod.unload()
+
+    asyncio.run(_run())
+
+
+def test_bulbul_zero_audio_ws_falls_back_and_skips_punctuation_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pcm_ok = make_sine_pcm_int16(0.1, sample_rate=24000)
+    # WS returns immediate 'final' with zero audio frames
+    empty_ws = FakeWebSocket(incoming=[json.dumps({"type": "event", "data": {"event_type": "final"}})])
+    connector = FakeWSConnector([empty_ws])
+    monkeypatch.setattr("modules.tts.sarvam_bulbul.module.websockets.connect", connector)
+
+    def http_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/text-to-speech/stream":
+            return httpx.Response(200, content=pcm_ok)
+        return httpx.Response(404)
+
+    async def _run() -> None:
+        voice = _sample_voice()
+        mod = BulbulTTSModule()
+        await mod.load({"api_key": TEST_SARVAM_KEY}, {voice.id: voice})
+        await mod._client.aclose()  # type: ignore[union-attr]
+        mod._client = make_mock_httpx_client(http_handler)
+
+        # Punctuation/emoji-only text returns empty immediately without touching WS or HTTP
+        empty_out = await mod.synthesize_pcm("... ✨ —", voice, language_code="hi-IN")
+        assert empty_out == b""
+        assert len(connector.calls) == 0
+
+        # Real text where WS returns 0 audio falls back cleanly to HTTP stream
+        recovered = await mod.synthesize_pcm("Namaste!", voice, language_code="hi-IN")
+        assert recovered == pcm_ok
+        assert len(connector.calls) == 1
+        await mod.unload()
+
+    asyncio.run(_run())

@@ -587,7 +587,7 @@ class SarvamCloneTTSModule(TTSModule):
 
         api_key = self._require_api_key()
         cleaned = (text or "").strip()
-        if not cleaned or (cancel is not None and cancel.is_set()):
+        if not cleaned or not any(ch.isalnum() for ch in cleaned) or (cancel is not None and cancel.is_set()):
             return
 
         # Resolve voice source (file I/O for ref_audio offloaded safely)
@@ -638,7 +638,10 @@ class SarvamCloneTTSModule(TTSModule):
             ):
                 yielded_any = True
                 yield frame
-            return
+            if yielded_any or (cancel is not None and cancel.is_set()):
+                return
+            ws_error = RuntimeError("Sarvam Clone WS closed without returning audio")
+            logger.warning("Sarvam Clone WS returned no audio; checking fallbacks")
         except Exception as exc:
             if yielded_any or (cancel is not None and cancel.is_set()):
                 raise
@@ -655,7 +658,10 @@ class SarvamCloneTTSModule(TTSModule):
                 ):
                     yielded_any = True
                     yield frame
-                return
+                if yielded_any or (cancel is not None and cancel.is_set()):
+                    return
+                http_error = RuntimeError("Sarvam Clone HTTP stream returned no audio")
+                logger.warning("Sarvam Clone HTTP stream returned no audio; checking REST fallback")
             except Exception as exc:
                 if yielded_any or (cancel is not None and cancel.is_set()):
                     raise
@@ -744,6 +750,7 @@ class SarvamCloneTTSModule(TTSModule):
             config_data["language_code"] = resolved["language_code"]
 
         buf = bytearray()
+        received_audio = False
         async with websockets.connect(ws_uri, **connect_kwargs) as ws:
             if cancel is not None and cancel.is_set():
                 return
@@ -759,6 +766,14 @@ class SarvamCloneTTSModule(TTSModule):
                     raw_msg = await self._recv_with_cancel(ws, cancel)
                 except websockets.exceptions.ConnectionClosedOK:
                     break
+                except websockets.exceptions.ConnectionClosed as exc:
+                    if received_audio:
+                        logger.warning(
+                            "Sarvam Clone WS closed after delivering audio (code=%s); flushing tail",
+                            getattr(exc, "code", "?"),
+                        )
+                        break
+                    raise
                 if raw_msg is None:
                     return
                 if isinstance(raw_msg, bytes):
@@ -784,6 +799,7 @@ class SarvamCloneTTSModule(TTSModule):
                     )
                     if not pcm_bytes:
                         continue
+                    received_audio = True
                     buf.extend(pcm_bytes)
                     for frame in _drain_even_frames(buf, self._frame_bytes, flush=False):
                         if cancel is not None and cancel.is_set():

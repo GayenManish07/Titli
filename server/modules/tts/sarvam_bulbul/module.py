@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import inspect
 import io
 import json
@@ -428,7 +429,7 @@ class BulbulTTSModule(TTSModule):
 
         api_key = self._require_api_key()
         cleaned = (text or "").strip()
-        if not cleaned or (cancel is not None and cancel.is_set()):
+        if not cleaned or not any(ch.isalnum() for ch in cleaned) or (cancel is not None and cancel.is_set()):
             return
 
         resolved = self.resolve_speaker_and_params(
@@ -455,7 +456,9 @@ class BulbulTTSModule(TTSModule):
                 ):
                     yielded_any = True
                     yield frame
-                return
+                if yielded_any or (cancel is not None and cancel.is_set()):
+                    return
+                logger.warning("Bulbul HTTP stream returned no audio; falling back to REST")
             except Exception as exc:
                 if yielded_any or (cancel is not None and cancel.is_set()):
                     raise
@@ -475,7 +478,10 @@ class BulbulTTSModule(TTSModule):
             ):
                 yielded_any = True
                 yield frame
-            return
+            if yielded_any or (cancel is not None and cancel.is_set()):
+                return
+            ws_error = RuntimeError("Bulbul WS closed without returning audio")
+            logger.warning("Bulbul WS returned no audio; trying HTTP stream")
         except Exception as exc:
             if yielded_any or (cancel is not None and cancel.is_set()):
                 raise
@@ -489,7 +495,10 @@ class BulbulTTSModule(TTSModule):
             ):
                 yielded_any = True
                 yield frame
-            return
+            if yielded_any or (cancel is not None and cancel.is_set()):
+                return
+            http_error = RuntimeError("Bulbul HTTP stream returned no audio")
+            logger.warning("Bulbul HTTP stream returned no audio; trying REST fallback")
         except Exception as exc:
             if yielded_any or (cancel is not None and cancel.is_set()):
                 raise
@@ -506,6 +515,121 @@ class BulbulTTSModule(TTSModule):
                 f"Bulbul TTS failed across all transports "
                 f"(ws={ws_error}; http_stream={http_error}; rest={rest_error})"
             ) from rest_error
+
+    def open_turn_stream(self) -> "BulbulTurnStream | None":
+        """Open a persistent turn-level Bulbul WebSocket session reused across clauses.
+
+        Returns ``None`` when configured for non-WS transport so callers fall back to
+        standard ``stream_pcm()``.
+        """
+        if self._transport != "ws":
+            return None
+        return BulbulTurnStream(self)
+
+    def _build_ws_connect_params(
+        self, *, api_key: str, resolved: dict[str, Any]
+    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        query = urllib.parse.urlencode(
+            {"model": resolved["model"], "send_completion_event": "true"}
+        )
+        sep = "&" if "?" in self._ws_url else "?"
+        ws_uri = f"{self._ws_url}{sep}{query}"
+
+        hdr_kwarg = _ws_header_kwarg(websockets.connect)
+        connect_kwargs: dict[str, Any] = {
+            hdr_kwarg: {"Api-Subscription-Key": api_key},
+            "open_timeout": min(15.0, self._timeout_s),
+            "max_size": 16 * 1024 * 1024,
+        }
+        config_msg = {
+            "type": "config",
+            "data": {
+                "language_code": resolved["language_code"],
+                "speaker": resolved["speaker"],
+                "output_audio_codec": "linear16",
+                "speech_sample_rate": "24000",
+                "pace": resolved["pace"],
+                "loudness": resolved["loudness"],
+                "temperature": resolved["temperature"],
+                "min_buffer_size": self._min_buffer_size,
+            },
+        }
+        return ws_uri, connect_kwargs, config_msg
+
+    async def _recv_clause_frames(
+        self,
+        ws: Any,
+        cancel: asyncio.Event | None,
+    ) -> AsyncIterator[bytes]:
+        """Receive audio frames for one flushed clause from an open Bulbul WS."""
+        buf = bytearray()
+        received_audio = False
+
+        while True:
+            if cancel is not None and cancel.is_set():
+                return
+            try:
+                raw_msg = await self._recv_with_cancel(ws, cancel)
+            except websockets.exceptions.ConnectionClosedOK:
+                break
+            except websockets.exceptions.ConnectionClosed as exc:
+                if received_audio:
+                    logger.warning(
+                        "Bulbul WS closed after delivering audio (code=%s); flushing tail",
+                        getattr(exc, "code", "?"),
+                    )
+                    break
+                raise
+            if raw_msg is None:
+                return
+            if isinstance(raw_msg, bytes):
+                raw_msg = raw_msg.decode("utf-8", errors="replace")
+
+            try:
+                payload = json.loads(raw_msg)
+            except ValueError:
+                continue
+            if not isinstance(payload, dict):
+                continue
+
+            msg_type = str(payload.get("type") or "").strip().lower()
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+
+            if msg_type == "audio":
+                b64_audio = str(data.get("audio") or payload.get("audio") or "").strip()
+                if not b64_audio:
+                    continue
+                pcm_bytes = base64.b64decode(b64_audio)
+                pcm_bytes = _strip_wav_header_if_present(
+                    pcm_bytes, target_sample_rate=self.sample_rate
+                )
+                if not pcm_bytes:
+                    continue
+                received_audio = True
+                buf.extend(pcm_bytes)
+                for frame in _drain_even_frames(buf, self._frame_bytes, flush=False):
+                    if cancel is not None and cancel.is_set():
+                        return
+                    yield frame
+
+            elif msg_type == "event":
+                ev_type = str(
+                    data.get("event_type") or payload.get("event_type") or ""
+                ).strip().lower()
+                if ev_type == "final":
+                    break
+
+            elif msg_type == "error":
+                err_detail = str(
+                    data.get("message") or data.get("error") or payload.get("error") or payload
+                )
+                raise RuntimeError(f"Sarvam Bulbul WS error: {err_detail}")
+
+        if cancel is None or not cancel.is_set():
+            for frame in _drain_even_frames(buf, self._frame_bytes, flush=True):
+                if cancel is not None and cancel.is_set():
+                    return
+                yield frame
 
     async def _recv_with_cancel(self, ws: Any, cancel: asyncio.Event | None) -> Any:
         """Await ``ws.recv()`` while aborting immediately if ``cancel`` fires."""
@@ -547,96 +671,19 @@ class BulbulTTSModule(TTSModule):
         resolved: dict[str, Any],
         cancel: asyncio.Event | None,
     ) -> AsyncIterator[bytes]:
-        query = urllib.parse.urlencode(
-            {"model": resolved["model"], "send_completion_event": "true"}
+        ws_uri, connect_kwargs, config_msg = self._build_ws_connect_params(
+            api_key=api_key, resolved=resolved
         )
-        sep = "&" if "?" in self._ws_url else "?"
-        ws_uri = f"{self._ws_url}{sep}{query}"
 
-        hdr_kwarg = _ws_header_kwarg(websockets.connect)
-        connect_kwargs: dict[str, Any] = {
-            hdr_kwarg: {"Api-Subscription-Key": api_key},
-            "open_timeout": min(15.0, self._timeout_s),
-            "max_size": 16 * 1024 * 1024,
-        }
-
-        buf = bytearray()
         async with websockets.connect(ws_uri, **connect_kwargs) as ws:
             if cancel is not None and cancel.is_set():
                 return
 
-            config_msg = {
-                "type": "config",
-                "data": {
-                    "language_code": resolved["language_code"],
-                    "speaker": resolved["speaker"],
-                    "output_audio_codec": "linear16",
-                    "speech_sample_rate": "24000",
-                    "pace": resolved["pace"],
-                    "loudness": resolved["loudness"],
-                    "temperature": resolved["temperature"],
-                    "min_buffer_size": self._min_buffer_size,
-                },
-            }
             await ws.send(json.dumps(config_msg))
             await ws.send(json.dumps({"type": "text", "data": {"text": text}}))
             await ws.send(json.dumps({"type": "flush"}))
 
-            while True:
-                if cancel is not None and cancel.is_set():
-                    return
-                try:
-                    raw_msg = await self._recv_with_cancel(ws, cancel)
-                except websockets.exceptions.ConnectionClosedOK:
-                    break
-                if raw_msg is None:
-                    return
-                if isinstance(raw_msg, bytes):
-                    raw_msg = raw_msg.decode("utf-8", errors="replace")
-
-                try:
-                    payload = json.loads(raw_msg)
-                except ValueError:
-                    continue
-                if not isinstance(payload, dict):
-                    continue
-
-                msg_type = str(payload.get("type") or "").strip().lower()
-                data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-
-                if msg_type == "audio":
-                    b64_audio = str(data.get("audio") or payload.get("audio") or "").strip()
-                    if not b64_audio:
-                        continue
-                    pcm_bytes = base64.b64decode(b64_audio)
-                    pcm_bytes = _strip_wav_header_if_present(
-                        pcm_bytes, target_sample_rate=self.sample_rate
-                    )
-                    if not pcm_bytes:
-                        continue
-                    buf.extend(pcm_bytes)
-                    for frame in _drain_even_frames(buf, self._frame_bytes, flush=False):
-                        if cancel is not None and cancel.is_set():
-                            return
-                        yield frame
-
-                elif msg_type == "event":
-                    ev_type = str(
-                        data.get("event_type") or payload.get("event_type") or ""
-                    ).strip().lower()
-                    if ev_type == "final":
-                        break
-
-                elif msg_type == "error":
-                    err_detail = str(
-                        data.get("message") or data.get("error") or payload.get("error") or payload
-                    )
-                    raise RuntimeError(f"Sarvam Bulbul WS error: {err_detail}")
-
-        if cancel is None or not cancel.is_set():
-            for frame in _drain_even_frames(buf, self._frame_bytes, flush=True):
-                if cancel is not None and cancel.is_set():
-                    return
+            async for frame in self._recv_clause_frames(ws, cancel):
                 yield frame
 
     async def _stream_via_http(
@@ -751,6 +798,117 @@ class BulbulTTSModule(TTSModule):
         for frame in _drain_even_frames(buf, self._frame_bytes, flush=True):
             if cancel is not None and cancel.is_set():
                 return
+            yield frame
+
+
+class BulbulTurnStream:
+    """Persistent single-connection Bulbul WS session reused across all clauses of a turn.
+
+    Avoids per-clause TLS/WebSocket reconnect overhead (~1.3-3.9s -> ~0.35-0.75s/clause)
+    so multi-sentence responses stream smoothly without mid-reply silent gaps. Falls back
+    automatically to ``BulbulTTSModule.stream_pcm()`` (fresh WS -> HTTP stream -> REST)
+    if the persistent socket drops before audio arrives for any clause.
+    """
+
+    def __init__(self, module: BulbulTTSModule) -> None:
+        self._module = module
+        self._ws_cm: Any = None
+        self._ws: Any = None
+        self._config_key: tuple[Any, ...] | None = None
+
+    async def aclose(self) -> None:
+        cm = self._ws_cm
+        self._ws_cm = None
+        self._ws = None
+        self._config_key = None
+        if cm is not None:
+            with contextlib.suppress(Exception):
+                await cm.__aexit__(None, None, None)
+
+    async def stream_clause(
+        self,
+        text: str,
+        voice: VoiceProfile,
+        *,
+        speed: float | None = None,
+        cancel: asyncio.Event | None = None,
+        language_code: str | None = None,
+        style: str | None = None,
+        **extra: Any,
+    ) -> AsyncIterator[bytes]:
+        if self._module._client is None:
+            raise RuntimeError("sarvam_bulbul TTS module is not loaded")
+
+        api_key = self._module._require_api_key()
+        cleaned = (text or "").strip()
+        if not cleaned or not any(ch.isalnum() for ch in cleaned) or (cancel is not None and cancel.is_set()):
+            return
+
+        resolved = self._module.resolve_speaker_and_params(
+            voice,
+            language_code=language_code,
+            style=style,
+            speed=speed,
+            model_override=extra.get("model"),
+        )
+        key = (
+            resolved["model"],
+            resolved["language_code"],
+            resolved["speaker"],
+            resolved["pace"],
+            resolved["loudness"],
+            resolved["temperature"],
+        )
+
+        yielded_any = False
+        try:
+            if self._ws is None or self._config_key != key:
+                await self.aclose()
+                ws_uri, connect_kwargs, config_msg = self._module._build_ws_connect_params(
+                    api_key=api_key, resolved=resolved
+                )
+                cm = websockets.connect(ws_uri, **connect_kwargs)
+                ws = await cm.__aenter__()
+                self._ws_cm = cm
+                self._ws = ws
+                self._config_key = key
+                if cancel is not None and cancel.is_set():
+                    await self.aclose()
+                    return
+                await ws.send(json.dumps(config_msg))
+
+            await self._ws.send(json.dumps({"type": "text", "data": {"text": cleaned}}))
+            await self._ws.send(json.dumps({"type": "flush"}))
+
+            async for frame in self._module._recv_clause_frames(self._ws, cancel):
+                yielded_any = True
+                yield frame
+
+            if yielded_any or (cancel is not None and cancel.is_set()):
+                return
+            logger.warning("Persistent Bulbul WS returned no audio for clause; falling back to stream_pcm")
+            await self.aclose()
+        except Exception as exc:
+            await self.aclose()
+            if yielded_any or (cancel is not None and cancel.is_set()):
+                logger.warning(
+                    "Persistent Bulbul WS dropped mid-clause after delivering audio: %s", exc
+                )
+                return
+            logger.warning(
+                "Persistent Bulbul WS clause failed before first audio (%s); falling back to stream_pcm",
+                exc,
+            )
+
+        async for frame in self._module.stream_pcm(
+            cleaned,
+            voice,
+            speed=speed,
+            cancel=cancel,
+            language_code=language_code,
+            style=style,
+            **extra,
+        ):
             yield frame
 
 

@@ -655,3 +655,59 @@ def test_ws_voice_doc_parse_helper(make_test_hub_config) -> None:
             assert mock_agent.calls == []
 
     asyncio.run(mock_http.aclose())
+
+
+def test_ws_voice_continues_speaking_after_single_clause_tts_error(make_test_hub_config) -> None:
+    """A single transient clause TTS error must NOT drop the remaining spoken sentences."""
+
+    class _FlakySecondClauseTTS(_MockTTS):
+        async def stream_pcm(
+            self,
+            text: str,
+            voice: VoiceProfile,
+            *,
+            speed: float | None = None,
+            cancel: asyncio.Event | None = None,
+            language_code: str | None = None,
+            style: str | None = None,
+            **extra: Any,
+        ) -> AsyncIterator[bytes]:
+            self.calls.append({"text": text, "voice": voice.id})
+            if len(self.calls) == 2:
+                raise RuntimeError("Transient clause 2 socket hiccup")
+            frame = make_sine_pcm_int16(4096 / 48000.0, sample_rate=24000)[:4096]
+            yield frame
+
+    flaky_tts = _FlakySecondClauseTTS()
+    agent = _MockAgent(
+        deltas=[
+            "First sentence comes through loud and clear. ",
+            "Second sentence hits a brief glitch in transit. ",
+            "Third sentence still plays completely without stopping midway!",
+        ]
+    )
+    app, _, _, _ = _build_mocked_app(make_test_hub_config, tts=flaky_tts, agent=agent)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/voice") as ws:
+            assert ws.receive_json()["type"] == "ready"
+            ws.send_json({"type": "text_input", "text": "Tell me three facts", "language": "en-IN"})
+
+            pcm_frames: list[bytes] = []
+            playback_acked = False
+            for _ in range(50):
+                msg = ws.receive()
+                if msg.get("bytes"):
+                    pcm_frames.append(msg["bytes"])
+                    continue
+                ev = json.loads(msg["text"])
+                if ev.get("type") == "audio_end":
+                    ws.send_json({"type": "audio_playback_done", "turn_id": ev["turn_id"]})
+                    playback_acked = True
+                elif playback_acked and ev.get("type") == "state" and ev.get("state") == "listening":
+                    break
+
+            assert playback_acked is True
+            # All 3 clauses attempted; clauses 1 and 3 delivered audio (2 frames)
+            assert len(flaky_tts.calls) == 3
+            assert len(pcm_frames) == 2
