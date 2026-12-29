@@ -166,12 +166,12 @@ Every Sarvam module validates `SARVAM_API_KEY` before issuing network traffic. E
 - **Optional Streaming WS Endpoint:** `wss://api.sarvam.ai/speech-to-text/ws?model=saaras:v4&language-code=<lang>&mode=<mode>` when `use_websocket: true`.
 
 ### 4.2 Bulbul v4 Flash / v3 — Streaming Text-to-Speech (`server/modules/tts/sarvam_bulbul/module.py`)
-- **Primary WebSocket Streaming:** `wss://api.sarvam.ai/text-to-speech/ws?model=bulbul:v4-flash&send_completion_event=true` (`Api-Subscription-Key` header)
+- **Primary Persistent Turn-Level WebSocket (`BulbulTurnStream`):** Reuses a single `wss://api.sarvam.ai/text-to-speech/ws?model=bulbul:v4-flash&send_completion_event=true` (`Api-Subscription-Key` header) across all clauses of a turn (`open_turn_stream()`), cutting per-clause latency to `~0.35–0.75 s` and eliminating inter-clause TLS/WS reconnect gaps:
   1. `{"type": "config", "data": {"language_code": "hi-IN", "speaker": "shubh_enhi_ads", "output_audio_codec": "linear16", "speech_sample_rate": "24000", "pace": 1.0, "loudness": 1.0, "temperature": 0.6, "min_buffer_size": 50}}`
-  2. `{"type": "text", "data": {"text": "<clause>"}}` → `{"type": "flush"}`
+  2. For each clause: `{"type": "text", "data": {"text": "<clause>"}}` → `{"type": "flush"}`
   3. Decodes base64 `type == "audio"` frames into even-aligned **4,096-byte** `24 kHz s16le` chunks; stops on `event_type == "final"` or immediately when `cancel.is_set()`.
-- **Automatic Fallbacks:** `POST /text-to-speech/stream` (`linear16`, `24000`) → `POST /text-to-speech` (base64 WAV decoded via stdlib `wave`).
-- **Dynamic `(language_code, style)` Persona Routing:** Resolves per-language `{model, speaker}` and prosody overrides while enforcing `bulbul:v4-flash` vs `bulbul:v3` compatibility.
+- **Automatic Fallbacks & Resilience:** Fresh WS → `POST /text-to-speech/stream` (`linear16`, `24000`) → `POST /text-to-speech` (base64 WAV decoded via stdlib `wave`), triggered automatically on pre-audio WS failure or zero-audio close; mid-clause `ConnectionClosed` flushes buffered PCM cleanly without aborting subsequent clauses.
+- **Dynamic `(language_code, style)` & Gender Persona Routing:** Resolves per-language `{model, speaker}` and prosody overrides (including 11-language gender-consistent `sarvam_female` and `sarvam_male` profiles) while enforcing `bulbul:v4-flash` vs `bulbul:v3` compatibility.
 
 ### 4.3 Sarvam Instant Voice Cloning (`server/modules/tts/sarvam_clone/module.py`)
 - **Voice Management REST APIs** (`api-subscription-key: <SARVAM_API_KEY>`):
@@ -202,9 +202,14 @@ Every Sarvam module validates `SARVAM_API_KEY` before issuing network traffic. E
 - **Endpoint:** `POST https://api.sarvam.ai/v2/chat/completions` (`api-subscription-key` + `Authorization: Bearer`)
 - **Default Model:** `"sarvam-105b-conversations"` (`stream: true` SSE).
 - **Session Memory & Cancellation:** Maintains bounded per-`session_id` history and tracks active `run_id` cancellation events for `stop_run(run_id)`.
-- **Built-in Multi-Round Tool Loop (max 3 rounds):**
+- **Built-in Multi-Round Tool Loop (max 4 rounds):**
+  - `web_search(query, category="general", max_results=6)` → zero-key live search (Bing RSS + Google News India RSS + Wikipedia API).
+  - `get_weather(city)` → zero-key live weather via Open-Meteo geocoding & forecast API.
+  - `find_local_files(query="", folder="all", extension="", limit=12)` → locates user files across workspace, Desktop/OneDrive, Downloads, Documents, and Pictures (blocking sensitive paths like `.env`, `.ssh`, private keys).
+  - `read_local_file(file_path, language="en-IN", max_chars=12000)` → reads plain-text/code/docs directly and automatically delegates PDFs/images to Sarvam Vision.
+  - `switch_voice(target)` → mid-turn conversational switching between `female`, `male`, and `cloned` voice profiles.
   - `translate_indian_text(text, target_language_code, source_language_code="auto", mode="modern-colloquial")` → Mayura / Sarvam Translate.
-  - `parse_indian_document(file_path, language="en-IN", output_format="md")` → Sarvam Vision (with safe local file path validation).
+  - `parse_indian_document(file_path, language="en-IN", output_format="md")` → Sarvam Vision (with smart path resolution & sensitive-file blocking).
   - `get_supported_languages()` → returns the 11 TTS / 23 STT language catalog.
 
 ### 4.5 Sarvam Prism — System One Decision Gate (`server/hermes_sarvam/vad.py`)
@@ -236,8 +241,8 @@ Every Sarvam module validates `SARVAM_API_KEY` before issuing network traffic. E
 
 ### 5.2 VAD, Barge-In & Anti-Echo Drain (`server/hermes_sarvam/vad.py` & `routes_ws.py`)
 - **`UtteranceVAD`:** Pre-roll ring buffer, RMS energy speech gating, minimum speech duration filter, trailing silence endpointing, and max utterance cap.
-- **`BargeInDetector`:** Active during `speaking` after a short grace window with an elevated RMS floor. On trigger: sends `audio_clear`, sets TTS `cancel` event, calls `agent.stop_run(run_id)`, feeds triggering audio into `UtteranceVAD`, and transitions to `listening`.
-- **Anti-Echo Drain Ack:** On `audio_end`, `pcm-player-worklet` drains its ring buffer and sends `{ "type": "audio_playback_done", "turn_id": "..." }`. Server holds `speaking` until drain ack (or bounded fallback timeout) before resetting VAD.
+- **`BargeInDetector`:** Active during `speaking` after a `420 ms` onset grace window with an adaptive P75 speaker-echo floor (`1.35×` margin, capped at `3600` RMS) so full-scale Bulbul playback over laptop speakers never self-interrupts while normal human speech still interrupts in `~240 ms`. On trigger: sends `audio_clear`, sets TTS `cancel` event, calls `agent.stop_run(run_id)`, drains buffered leading speech frames (`drain_trigger_frames()`) into `UtteranceVAD` so initial syllables aren't clipped, and transitions to `listening`.
+- **Anti-Echo Drain Ack:** On `audio_end`, `pcm-player-worklet` drains its 120-second ring buffer (`40 ms` prebuffer) and sends `{ "type": "audio_playback_done", "turn_id": "..." }`. Server holds `speaking` until drain ack (or bounded fallback timeout) before resetting VAD.
 
 ---
 
@@ -305,10 +310,11 @@ stateDiagram-v2
 | `new_session` | — | Reset conversation history with fresh session ID |
 | `text_input` | `text`, `language_code?` | Bypass STT and run a text turn directly |
 | `doc_parse` | `filename`, `content_base64`, `content_type?`, `language?`, `output_format?`, `explain?`, `prompt?` | Parse document with Sarvam Vision (`doc_parsed`) and optionally trigger spoken explanation |
+| `start_handsfree_clone` | `name?`, `language?`, `duration_s?` | Trigger hands-free voice cloning workflow (cue → 12s raw mic capture → Sarvam clone → cloned greeting) |
 | `client_info` | `mic_label` | Log selected client microphone |
 
 #### Server → Client JSON Messages
-`ready` (includes `sarvam_configured`, `hermes_configured`, `active_voice`, `active_agent`, `active_stt`, `active_language`, `detected_language`, `voices`, `agents`, `languages`), `state`, `wake_detected`, `dismissed`, `language_detected`, `transcript` (includes `language` & cumulative assistant text), `doc_parsed`, `approval_request`, `approval_resolved`, `audio_start`, `audio_end`, `audio_clear`, `metrics`, `voice_changed`, `voices_reloaded`, `language_changed`, `agent_changed`, `mode_changed`, `session_changed`, `error`.
+`ready` (includes `sarvam_configured`, `hermes_configured`, `active_voice`, `active_agent`, `active_stt`, `active_language`, `detected_language`, `voices`, `agents`, `languages`), `state`, `wake_detected`, `dismissed`, `language_detected`, `transcript` (includes `language` & cumulative assistant text), `doc_parsed`, `clone_recording_start`, `clone_recording_progress`, `clone_recording_complete`, `voice_cloned`, `approval_request`, `approval_resolved`, `audio_start`, `audio_end`, `audio_clear`, `metrics`, `voice_changed`, `voices_reloaded`, `language_changed`, `agent_changed`, `mode_changed`, `session_changed`, `error`.
 
 ---
 

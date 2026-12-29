@@ -32,7 +32,8 @@
 
 - **Speak naturally in 22 Indian languages & code-mixed speech** — Hinglish, Tanglish, Benglish, Marathish, Tenglish, and Indian English with automatic language detection every turn.
 - **Clone your voice totally hands-free in 12 seconds** — just say *"Clone my voice"* (or *"Meri aawaz clone karo"*), speak naturally during the live HUD countdown, and hear Titli immediately reply in your own voice with no local GPU (or drag-and-drop any audio clip).
-- **True full-duplex barge-in & OS control** — interrupt mid-sentence, drop a PDF/bill to hear it explained aloud in your mother tongue, and approve real desktop commands by voice.
+- **Switch voices, search the web & read local files by voice** — ask *"Switch to a female voice"*, *"Male voice mein bolo"*, check live India news/weather (zero extra API keys), or ask Titli to find and read files/PDFs from your Desktop, Downloads, Documents, or workspace.
+- **True full-duplex barge-in & OS control** — interrupt mid-sentence with adaptive speaker-echo protection, drop a PDF/bill to hear it explained aloud in your mother tongue, and approve real desktop commands by voice.
 - **Runs on any laptop** — 1 lightweight Python venv, 1 `SARVAM_API_KEY`, zero PyTorch/CUDA setup.
 
 </td>
@@ -48,7 +49,7 @@ Titli uses **7 Sarvam AI products** end-to-end through a single `SARVAM_API_KEY`
 | # | Sarvam AI Product | Model / Endpoint | Role Inside Titli | Live Verified |
 | :-: | :--- | :--- | :--- | :---: |
 | **1** | **Saaras v4 STT** | `saaras:v4` (`codemix`, `unknown`) | Auto-detects & transcribes **22 Indian languages + EN-IN** and emits live `language_code` | `~715 ms` |
-| **2** | **Bulbul v4 Flash TTS** | `bulbul:v4-flash` (`wss://.../text-to-speech/ws`) | Streams native **`24 kHz linear16` PCM** across 11 languages with dynamic `(language, style)` personas | `24 kHz WS` |
+| **2** | **Bulbul v4 Flash TTS** | `bulbul:v4-flash` (`wss://.../text-to-speech/ws`) | Persistent turn-level WS streaming native **`24 kHz linear16` PCM** across 11 languages + male/female personas | `24 kHz WS` |
 | **3** | **Instant Voice Cloning** | `/voices/create` + `wss://.../voices/clone/ws` | **Hands-free** (*"Clone my voice"*) or drag-and-drop 12s voice cloning -> streams 24 kHz PCM with barge-in | `~529 ms` |
 | **4** | **Sarvam 105B Conversations** | `sarvam-105b-conversations` (`/v2/chat/completions`) | Zero-reasoning-lag conversational brain with SSE streaming & native function/tool calling | `~702 ms` |
 | **5** | **Sarvam Prism** | `sarvam-prism` (`POST /v2/systemone`) | **Zero-output-token** probability decision gate for multilingual approvals (*"haan bhai chala de"*) & dismissals | `~519 ms` |
@@ -184,6 +185,7 @@ python scripts\demo_cli.py speak --voice clone_my_voice --text "Namaste! Main aa
 | `gu-IN` | Gujarati | ગુજરાતી | Gujlish | Auto-routed via `sarvam_hinglish_default` (Shubh) |
 | `pa-IN` | Punjabi | ਪੰਜਾਬੀ | Punglish | Auto-routed via `sarvam_hinglish_default` (Rahul) |
 | `od-IN` | Odia | ଓଡ଼ିଆ | Odia-EN | Auto-routed via `sarvam_hinglish_default` (Pooja) |
+| *Gender* | **Male / Female Switch** | **All 11 TTS Languages** | **Conversational** | `sarvam_female` (Ritu/Simran), `sarvam_male` (Shubh/Rohan) |
 | *Custom* | **Your Cloned Voice** | **Instant Clone** | **12 Languages** | `voices/clone_<slug>/voice.yaml` (`engine: sarvam_clone`) |
 
 > **+ 12 Additional STT Languages via Saaras v4 (`language_code: "unknown"`, `mode: "codemix"`):** Assamese (`as-IN`), Urdu (`ur-IN`), Nepali (`ne-IN`), Konkani (`kok-IN`), Kashmiri (`ks-IN`), Sindhi (`sd-IN`), Sanskrit (`sa-IN`), Santali (`sat-IN`), Manipuri (`mni-IN`), Bodo (`brx-IN`), Maithili (`mai-IN`), and Dogri (`doi-IN`).
@@ -211,10 +213,10 @@ Titli runs as two lightweight loopback processes — a **Zero-GPU FastAPI Voice 
 
 | Stage | Component | What Happens |
 | :--- | :--- | :--- |
-| **1. Capture & Wake** | Electron AudioWorklet + `UtteranceVAD` / `BargeInDetector` | Auto-selects Microphone Array -> streams `16 kHz s16le` PCM frames; detects speech endpoints, mid-sentence barge-in, and hands-free 12s voice-clone capture (bypassing VAD pauses) |
-| **2. Understand & Gate** | **Saaras v4** + **Sarvam Prism (`/v2/systemone`)** | Transcribes 22 Indian languages (`codemix`) with auto `language_code` -> updates live native-script HUD badge; Prism classifies multilingual approvals/dismissals with 0 output tokens |
-| **3. Think & Act** | **Sarvam 105B Conversations** *(or **Hermes OS Agent**)* + **Sarvam Vision** + **Mayura** | Streams SSE tokens and executes native tools (parse dropped PDFs/bills via Vision, translate via Mayura, or run voice-approved OS commands via Hermes) |
-| **4. Speak & Animate** | `ClauseChunker` -> **Bulbul v4 Flash** *(or **Instant Voice Clone**)* -> WebGL2 Butterfly | Chunks clauses (including Indic `।`), streams `24 kHz linear16` PCM over WS, drives 60 fps FFT wingbeat flutter, and sends anti-echo `audio_playback_done` |
+| **1. Capture & Wake** | Electron AudioWorklet + `UtteranceVAD` / `BargeInDetector` | Auto-selects Microphone Array -> streams `16 kHz s16le` PCM frames; detects speech endpoints, adaptive echo-guarded barge-in (preserving leading syllables), and hands-free 12s voice-clone capture |
+| **2. Understand & Gate** | **Saaras v4** + **Sarvam Prism (`/v2/systemone`)** | Transcribes 22 Indian languages (`codemix`) with auto `language_code` -> updates live native-script HUD badge; handles hands-free clone & male/female voice switches; Prism classifies multilingual approvals/dismissals with 0 output tokens |
+| **3. Think & Act** | **Sarvam 105B Conversations** *(or **Hermes OS Agent**)* + **Sarvam Vision** + **Mayura** | Streams SSE tokens and executes native tools (live web search & weather, local file discovery/reading, Sarvam Vision OCR, Mayura translation, mid-turn voice switching, or voice-approved OS commands via Hermes) |
+| **4. Speak & Animate** | `ClauseChunker` -> **Bulbul v4 Flash** *(or **Instant Voice Clone**)* -> WebGL2 Butterfly | Chunks clauses (including Indic `।`), streams `24 kHz linear16` PCM over a persistent turn-level WS (120s AudioWorklet ring buffer), drives 60 fps FFT wingbeat flutter, and sends anti-echo `audio_playback_done` |
 
 > Full plug-and-play module contracts, wire schemas, and state machines live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -269,11 +271,11 @@ Titli/
 │   │   ├── stt/sarvam_saaras/         # Saaras v4 REST + WS STT
 │   │   ├── tts/sarvam_bulbul/         # Bulbul v4 Flash / v3 streaming 24 kHz PCM TTS
 │   │   ├── tts/sarvam_clone/          # Sarvam Instant Voice Cloning (WS + HTTP stream + REST)
-│   │   ├── agent/sarvam_chat/         # Standalone Sarvam 105B Conversations + Translate/Vision tools
+│   │   ├── agent/sarvam_chat/         # Standalone Sarvam 105B + Web Search, Weather, Files, Vision & Translate
 │   │   ├── agent/hermes_runs/         # Hermes Agent /v1/runs SSE + /approval bridge
 │   │   └── wake/{none,openwakeword}/  # Zero-overhead default + optional CPU wake word
 │   └── tests/                         # Offline pytest unit & integration tests
-├── voices/                            # 7 built-in Indian profiles + titli_clone_template (clone_* gitignored)
+├── voices/                            # 9 built-in Indian profiles (incl. female/male) + titli_clone_template
 ├── overlay/                           # Electron 35 + React 19 + WebGL2 Titli HUD + 12s Clone Card
 └── hermes-plugin/hermes_sarvam_voice/ # Zero-dependency stdlib Hermes TTS & Sarvam plugin
 ```

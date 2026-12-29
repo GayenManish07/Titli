@@ -55,6 +55,8 @@ const FALLBACK_VOICES: Array<{ id: string; display_name: string; engine: string 
     display_name: 'Titli Hinglish Auto (Default)',
     engine: 'sarvam_bulbul',
   },
+  { id: 'sarvam_female', display_name: 'Titli Female — Ritu & Simran (11 Languages)', engine: 'sarvam_bulbul' },
+  { id: 'sarvam_male', display_name: 'Titli Male — Shubh & Rohan (11 Languages)', engine: 'sarvam_bulbul' },
   { id: 'sarvam_hindi_warm', display_name: 'Sarvam Hindi Warm', engine: 'sarvam_bulbul' },
   { id: 'sarvam_tamil', display_name: 'Sarvam Tamil', engine: 'sarvam_bulbul' },
   { id: 'sarvam_bengali', display_name: 'Sarvam Bengali', engine: 'sarvam_bulbul' },
