@@ -205,61 +205,16 @@ python scripts\demo_cli.py speak --voice clone_my_voice --text "Namaste! Main aa
 
 ## 🧭 Architecture
 
-```mermaid
-flowchart LR
-    subgraph Overlay["Titli Overlay (Electron 35 + React 19 + WebGL2)"]
-        Tray["Tray Switcher (11 Languages · Agent · Voices · Clone · Skins)"]
-        Mic["Auto Mic Array -> 16 kHz AudioWorklet + 12s WAV Recorder"]
-        Drop["Smart Drop Pill (PDF/Img -> Vision | Audio -> Instant Clone)"]
-        Viz["60 fps WebGL2 Butterfly / Star / Orb + Native Language Badge"]
-        Play["24 kHz PCM Player AudioWorklet + Drain Ack"]
-    end
+Titli runs as two lightweight loopback processes — a **Zero-GPU FastAPI Voice Hub** (`127.0.0.1:8085`) and a **Transparent Electron 35 + WebGL2 Overlay** — communicating over a full-duplex WebSocket (`/ws/voice`):
 
-    subgraph Hub["Titli Voice Hub (FastAPI, 127.0.0.1:8085, Zero GPU)"]
-        WS["WS /ws/voice (VoiceSessionOrchestrator)"]
-        VAD["UtteranceVAD + BargeInDetector"]
-        Chunk["Dual-Stage ClauseChunker (Indic Danda + Think Strip)"]
-        REST["OpenAI & Sarvam REST (/v1/audio/*, /v1/sarvam/*)"]
-    end
+| Stage | Component | What Happens |
+| :--- | :--- | :--- |
+| **1. Capture & Wake** | Electron AudioWorklet + `UtteranceVAD` / `BargeInDetector` | Auto-selects Microphone Array → streams `16 kHz s16le` PCM frames; detects speech endpoints and mid-sentence barge-in |
+| **2. Understand & Gate** | **Saaras v4** + **Sarvam Prism (`/v2/systemone`)** | Transcribes 22 Indian languages (`codemix`) with auto `language_code` → updates live native-script HUD badge; Prism classifies multilingual approvals/dismissals with 0 output tokens |
+| **3. Think & Act** | **Sarvam 105B Conversations** *(or **Hermes OS Agent**)* + **Sarvam Vision** + **Mayura** | Streams SSE tokens and executes native tools (parse dropped PDFs/bills via Vision, translate via Mayura, or run voice-approved OS commands via Hermes) |
+| **4. Speak & Animate** | `ClauseChunker` → **Bulbul v4 Flash** *(or **Instant Voice Clone**)* → WebGL2 Butterfly | Chunks clauses (including Indic `।`), streams `24 kHz linear16` PCM over WS, drives 60 fps FFT wingbeat flutter, and sends anti-echo `audio_playback_done` |
 
-    subgraph Sarvam["Sarvam AI Platform (All 7 Products via 1 SARVAM_API_KEY)"]
-        Saaras["1. Saaras v4 STT"]
-        Bulbul["2. Bulbul v4 Flash TTS"]
-        Clone["3. Instant Voice Cloning"]
-        S105B["4. Sarvam 105B Conversations"]
-        Prism["5. Sarvam Prism (/v2/systemone)"]
-        Vision["6. Sarvam Vision"]
-        Mayura["7. Mayura / Sarvam Translate"]
-    end
-
-    subgraph Hermes["Optional Full OS Agent Mode"]
-        HRuns["Hermes Agent (:8642 /v1/runs SSE + /approval)"]
-        HPlug["hermes_sarvam_voice Plugin (stdlib)"]
-    end
-
-    Mic -->|"16 kHz s16le"| WS
-    WS --> VAD --> Saaras
-    Saaras -->|"transcript + language_code"| WS
-    WS <-->|"approval / dismiss"| Prism
-    WS -->|"sarvam_chat"| S105B
-    WS -.->|"hermes_runs"| HRuns
-    HRuns -.->|"/v2"| S105B
-    S105B -->|"tool"| Mayura
-    S105B -->|"tool"| Vision
-    Drop -->|"PDF/PNG"| REST --> Vision
-    Drop -->|"WAV/MP3"| REST --> Clone
-    REST --> Mayura
-    S105B -->|"SSE tokens"| Chunk
-    HRuns -.->|"SSE tokens"| Chunk
-    Chunk -->|"built-in voices"| Bulbul
-    Chunk -->|"cloned voices"| Clone
-    Bulbul -->|"24 kHz linear16 PCM"| WS
-    Clone -->|"24 kHz linear16 PCM"| WS
-    WS -->|"PCM + HUD events"| Play
-    Play -->|"60 fps FFT"| Viz
-    Play -->|"audio_playback_done"| WS
-    HPlug -.->|"/v1/audio/speech"| REST
-```
+> Full plug-and-play module contracts, wire schemas, and state machines live in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 <details>
 <summary><b>💻 Interactive Terminal CLI Reference (<code>scripts/demo_cli.py</code>)</b></summary>
