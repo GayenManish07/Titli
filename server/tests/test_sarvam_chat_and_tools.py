@@ -459,3 +459,66 @@ def test_sarvam_prism_intent_gate_multilingual_and_fallbacks() -> None:
         await client.aclose()
 
     asyncio.run(_run())
+
+
+def test_sarvam_chat_find_and_read_local_files_and_security(tmp_path: Path) -> None:
+    note_file = tmp_path / "meeting_notes_q4.md"
+    note_file.write_text("# Q4 Notes\nLaunch Titli voice assistant.", encoding="utf-8")
+    pdf_file = tmp_path / "2022.acl-long.581.pdf"
+    pdf_file.write_bytes(b"%PDF-1.4\n%mock\n")
+    secret_env = tmp_path / ".env"
+    secret_env.write_text("SARVAM_API_KEY=do_not_read", encoding="utf-8")
+    secret_cred = tmp_path / "credentials.json"
+    secret_cred.write_text('{"token": "nope"}', encoding="utf-8")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/doc-ai/v1/job/parse":
+            return httpx.Response(200, json={"job_id": "job-acl", "job_state": "pending"})
+        if request.url.path == "/doc-ai/v1/job/job-acl/status":
+            return httpx.Response(200, json={"job_id": "job-acl", "job_state": "completed"})
+        if request.url.path == "/doc-ai/v1/job/job-acl/results":
+            return httpx.Response(200, json={"markdown": "# ACL 2022 Paper\nAbstract summary."})
+        return httpx.Response(404, text="not found")
+
+    async def _run() -> None:
+        agent = SarvamChatAgent()
+        await agent.load(
+            {
+                "api_key": TEST_SARVAM_KEY,
+                "allowed_doc_dirs": [str(tmp_path)],
+                "doc_parse_poll_interval_s": 0.05,
+            }
+        )
+        agent._client = make_mock_httpx_client(handler)
+
+        # 1. find_local_files discovers notes + PDF while excluding .env and credentials.json
+        listed = await agent.tool_find_local_files(query="", folder="all")
+        names = [item["name"] for item in listed["files"]]
+        assert "meeting_notes_q4.md" in names
+        assert "2022.acl-long.581.pdf" in names
+        assert ".env" not in names
+        assert "credentials.json" not in names
+
+        # 2. Fuzzy query finds ACL paper without full path
+        acl_res = await agent.tool_find_local_files(query="acl", extension="pdf")
+        assert acl_res["count"] == 1
+        assert acl_res["files"][0]["name"] == "2022.acl-long.581.pdf"
+
+        # 3. read_local_file resolves short filename for text file
+        read_note = await agent.tool_read_local_file("meeting_notes_q4.md")
+        assert "Launch Titli voice assistant." in read_note["content"]
+
+        # 4. read_local_file delegates PDFs automatically to Sarvam Vision (handling job_state!)
+        read_pdf = await agent.tool_read_local_file("acl")
+        assert read_pdf["file"] == "2022.acl-long.581.pdf"
+        assert "ACL 2022 Paper" in read_pdf["content"]
+
+        # 5. Sensitive files remain strictly blocked
+        with pytest.raises(ValueError, match="not permitted"):
+            await agent.tool_read_local_file(str(secret_env))
+        with pytest.raises(ValueError, match="not permitted"):
+            await agent.tool_read_local_file(str(secret_cred))
+
+        await agent.unload()
+
+    asyncio.run(_run())
