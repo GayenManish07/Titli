@@ -19,7 +19,7 @@ from hermes_sarvam.config import is_placeholder_key
 _SKIP_DIRS = frozenset({".git", "node_modules", "__pycache__", ".pytest_cache", "dist", "dist-electron"})
 _SKIP_GITIGNORED_FILES = frozenset({".env", ".env.local"})
 _TEXT_SKIP_EXTS = frozenset(
-    {".pyc", ".pyo", ".png", ".jpg", ".jpeg", ".webp", ".ico", ".pdf", ".wav", ".mp3", ".ogg", ".zip", ".tflite"}
+    {".pyc", ".pyo", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".pdf", ".wav", ".mp3", ".ogg", ".zip", ".tflite"}
 )
 
 # Forbidden local filename constructed dynamically so this test itself never embeds the literal token
