@@ -252,7 +252,8 @@ class VoiceSessionOrchestrator:
             min_ms=float(turn_cfg.get("barge_in_min_ms", 220.0)),
             grace_ms=float(turn_cfg.get("barge_in_grace_ms", 350.0)),
             adaptive_echo_guard=bool(turn_cfg.get("barge_in_echo_guard", False)),
-            echo_margin=float(turn_cfg.get("barge_in_echo_margin", 1.8)),
+            echo_margin=float(turn_cfg.get("barge_in_echo_margin", 1.35)),
+            max_threshold=float(turn_cfg.get("barge_in_max_threshold", 3600.0)),
         )
         self.idle_dismiss_s: float = float(turn_cfg.get("idle_dismiss_s", 20.0))
         self.dismiss_phrases: list[str] = list(
@@ -726,10 +727,12 @@ class VoiceSessionOrchestrator:
                     self.barge_in.last_rms,
                     self.barge_in.effective_threshold,
                 )
+                lead_frames = self.barge_in.drain_trigger_frames() or [pcm_int16]
                 await self._cancel_active_turn(notify_audio_clear=True)
                 self._last_activity_ts = time.monotonic()
                 self.vad.reset()
-                self.vad.feed(pcm_int16)
+                for lf in lead_frames:
+                    self.vad.feed(lf)
                 await self.set_state("listening", barge_in=True)
             return
 

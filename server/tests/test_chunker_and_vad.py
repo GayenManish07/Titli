@@ -161,31 +161,50 @@ def test_barge_in_detector_grace_period_and_sustained_energy() -> None:
 def test_barge_in_adaptive_echo_guard_blocks_speaker_bleed() -> None:
     det = BargeInDetector(
         sample_rate=16000,
-        rms_threshold=2000.0,
-        min_ms=250.0,
-        grace_ms=400.0,
+        rms_threshold=1850.0,
+        min_ms=240.0,
+        grace_ms=420.0,
         adaptive_echo_guard=True,
-        echo_margin=1.8,
+        echo_margin=1.35,
+        max_threshold=3600.0,
     )
-    # Simulate loud speaker bleed (amp=4000 -> rms~2828) during the grace window
-    speaker_echo = make_sine_pcm_int16(0.1, sample_rate=16000, amplitude=4000)
-    quiet = make_silence_pcm_int16(0.1, sample_rate=16000)
-    for _ in range(4):
+    # Simulate steady speaker bleed (amp=2400 -> rms~1697) during the 420ms grace window
+    speaker_echo = make_sine_pcm_int16(0.08, sample_rate=16000, amplitude=2400)
+    quiet = make_silence_pcm_int16(0.08, sample_rate=16000)
+    for _ in range(6):
         assert det.feed(speaker_echo) is False
 
-    # Effective threshold must have adapted above measured speaker echo (~2828 * 1.8 = ~5091)
-    assert det.effective_threshold > 5000.0
+    # Effective threshold adapts above speaker bleed (~1697 * 1.35 = ~2291), staying well below cap
+    assert 2200.0 < det.effective_threshold < 2600.0
 
     # Continued speaker bleed + intermittent spikes must NEVER cut speech off midway
     for _ in range(12):
         assert det.feed(speaker_echo) is False
         assert det.feed(quiet) is False
 
-    # Deliberate loud close-mic user speech (amp=12000 -> rms~8485) sustained >= 250 ms still interrupts
-    user_speech = make_sine_pcm_int16(0.1, sample_rate=16000, amplitude=12000)
+    # Normal human voice speaking over speakers (amp=3800 -> rms~2687 > ~2291) interrupts in 240ms
+    user_speech = make_sine_pcm_int16(0.08, sample_rate=16000, amplitude=3800)
     assert det.feed(user_speech) is False
     assert det.feed(user_speech) is False
     assert det.feed(user_speech) is True
+    # Leading speech frames are preserved for VAD so first syllables aren't clipped
+    assert len(det.drain_trigger_frames()) == 3
+
+
+def test_barge_in_adaptive_echo_guard_caps_floor_for_loud_speakers() -> None:
+    det = BargeInDetector(
+        sample_rate=16000,
+        rms_threshold=1850.0,
+        min_ms=240.0,
+        grace_ms=400.0,
+        adaptive_echo_guard=True,
+        echo_margin=1.35,
+        max_threshold=3600.0,
+    )
+    very_loud_echo = make_sine_pcm_int16(0.08, sample_rate=16000, amplitude=6000)
+    for _ in range(6):
+        assert det.feed(very_loud_echo) is False
+    assert det.effective_threshold == 3600.0
 
 
 @pytest.mark.parametrize(

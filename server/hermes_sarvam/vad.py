@@ -336,7 +336,8 @@ class BargeInDetector:
         min_ms: float = 220.0,
         grace_ms: float = 350.0,
         adaptive_echo_guard: bool = False,
-        echo_margin: float = 1.8,
+        echo_margin: float = 1.35,
+        max_threshold: float = 3600.0,
     ) -> None:
         self.sample_rate = sample_rate
         self.rms_threshold = rms_threshold
@@ -344,23 +345,42 @@ class BargeInDetector:
         self.grace_ms = grace_ms
         self.adaptive_echo_guard = adaptive_echo_guard
         self.echo_margin = max(1.0, float(echo_margin))
+        self.max_threshold = max(float(rms_threshold), float(max_threshold))
         self._elapsed_ms = 0.0
         self._voiced_ms = 0.0
-        self._echo_peak_rms = 0.0
+        self._echo_samples: list[float] = []
+        self._echo_baseline_rms = 0.0
+        self._recent_frames: deque[bytes] = deque(maxlen=5)
         self.last_rms = 0.0
 
     @property
     def effective_threshold(self) -> float:
-        """Current barge-in RMS threshold after applying measured speaker echo margin."""
-        if not self.adaptive_echo_guard or self._echo_peak_rms <= 0.0:
+        """Current barge-in RMS threshold after applying capped P75 speaker echo margin."""
+        if not self.adaptive_echo_guard or self._echo_baseline_rms <= 0.0:
             return self.rms_threshold
-        return max(self.rms_threshold, self._echo_peak_rms * self.echo_margin)
+        adapted = self._echo_baseline_rms * self.echo_margin
+        return min(self.max_threshold, max(self.rms_threshold, adapted))
+
+    def drain_trigger_frames(self) -> list[bytes]:
+        """Return buffered leading speech frames captured while confirming barge-in."""
+        frames = list(self._recent_frames)
+        self._recent_frames.clear()
+        return frames
 
     def reset(self) -> None:
         self._elapsed_ms = 0.0
         self._voiced_ms = 0.0
-        self._echo_peak_rms = 0.0
+        self._echo_samples.clear()
+        self._echo_baseline_rms = 0.0
+        self._recent_frames.clear()
         self.last_rms = 0.0
+
+    def _update_echo_baseline(self, rms: float) -> None:
+        self._echo_samples.append(rms)
+        ordered = sorted(self._echo_samples)
+        # 75th-percentile ignores isolated plosive spikes while tracking steady speaker bleed
+        idx = int((len(ordered) - 1) * 0.75)
+        self._echo_baseline_rms = ordered[idx]
 
     def feed(self, pcm_int16: bytes) -> bool:
         if not pcm_int16:
@@ -370,18 +390,25 @@ class BargeInDetector:
         self.last_rms = rms
         if self._elapsed_ms < self.grace_ms:
             self._elapsed_ms += chunk_ms
-            # Measure acoustic speaker bleed during the grace window so laptop speakers
-            # playing full-scale Bulbul audio never self-trigger barge-in midway.
-            if self.adaptive_echo_guard and self._elapsed_ms >= 80.0 and rms > self._echo_peak_rms:
-                self._echo_peak_rms = rms
+            # Sample speaker bleed after initial output latency (~100 ms) so echo floor is accurate
+            if self.adaptive_echo_guard and self._elapsed_ms >= 100.0:
+                self._update_echo_baseline(rms)
             return False
         self._elapsed_ms += chunk_ms
         if rms >= self.effective_threshold:
+            self._recent_frames.append(pcm_int16)
             self._voiced_ms += chunk_ms
             if self._voiced_ms >= self.min_ms:
                 self._voiced_ms = 0.0
                 return True
         else:
-            decay_factor = 1.0 if self.adaptive_echo_guard else 0.5
-            self._voiced_ms = max(0.0, self._voiced_ms - chunk_ms * decay_factor)
+            if self.adaptive_echo_guard:
+                # Isolated 1-frame echo spikes reset immediately (preventing slow ratcheting),
+                # while multi-frame human speech tolerates a brief inter-syllable dip.
+                decay = 1.0 if self._voiced_ms < 150.0 else 0.7
+            else:
+                decay = 0.5
+            self._voiced_ms = max(0.0, self._voiced_ms - chunk_ms * decay)
+            if self._voiced_ms == 0.0:
+                self._recent_frames.clear()
         return False
