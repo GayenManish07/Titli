@@ -834,3 +834,134 @@ def test_ws_handsfree_voice_clone_end_to_end(
             assert (voices_dir / "clone_manish" / "voice.yaml").is_file()
 
     asyncio.run(mock_http.aclose())
+
+
+# ---------------------------------------------------------------------------
+# 6. Conversational male / female / cloned voice switching
+# ---------------------------------------------------------------------------
+
+
+def test_extract_voice_switch_command_multilingual_and_compound() -> None:
+    from hermes_sarvam.routes_ws import extract_voice_switch_command
+
+    assert extract_voice_switch_command("Switch to a female voice") == ("female", "")
+    assert extract_voice_switch_command("Change to male voice please") == ("male", "")
+    assert extract_voice_switch_command("Ladki ki aawaz mein bolo") == ("female", "")
+    assert extract_voice_switch_command("Ladke ki aawaz mein bolo") == ("male", "")
+    assert extract_voice_switch_command("लड़की की आवाज़ में बोलो") == ("female", "")
+    assert extract_voice_switch_command("लड़के की आवाज़ में बोलो") == ("male", "")
+    assert extract_voice_switch_command("Switch back to my cloned voice") == ("cloned", "")
+
+    # Compound mid-conversation request preserves the follow-up question
+    target, rem = extract_voice_switch_command("Switch to a female voice and tell me a joke in Hindi")
+    assert target == "female"
+    assert rem == "tell me a joke in Hindi"
+
+    # Normal conversation must NOT trigger voice switching
+    assert extract_voice_switch_command("What is the population of Mumbai?") == (None, "")
+
+
+def test_ws_conversational_male_female_voice_switching(
+    make_test_hub_config,
+    tmp_path: Path,
+) -> None:
+    voices_dir = _make_isolated_voices_dir(tmp_path)
+    for prof_id in ("sarvam_female", "sarvam_male"):
+        src = REPO_ROOT / "voices" / prof_id / "voice.yaml"
+        dst_dir = voices_dir / prof_id
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        dst_dir.joinpath("voice.yaml").write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    cfg = _make_isolated_cfg(make_test_hub_config, voices_dir)
+    reg = ModuleRegistry(cfg)
+    mock_bulbul = _StubTTS("sarvam_bulbul", b"\x01\x00")
+    reg.tts_engines["sarvam_bulbul"] = mock_bulbul
+    reg.stt_engines["sarvam_saaras"] = _StubSTT()
+
+    class _ToolSwitchAgent(AgentBackend):
+        name = "sarvam_chat"
+
+        async def load(self, config: dict[str, Any]) -> None:
+            return None
+
+        async def stream_turn(
+            self,
+            user_text: str,
+            *,
+            session_id: str | None = None,
+            system_prefix: str = "",
+            language_code: str | None = None,
+        ) -> AsyncIterator[AgentEvent]:
+            yield AgentEvent(type=AgentEventType.RUN_STARTED, run_id="r-sw")
+            if "tool-male" in user_text:
+                yield AgentEvent(type=AgentEventType.TOOL_STARTED, run_id="r-sw", tool="switch_voice", preview="male")
+                yield AgentEvent(type=AgentEventType.TOOL_COMPLETED, run_id="r-sw", tool="switch_voice")
+            yield AgentEvent(type=AgentEventType.TEXT_DELTA, run_id="r-sw", text=f"Answer for: {user_text}")
+            yield AgentEvent(type=AgentEventType.RUN_COMPLETED, run_id="r-sw", text=f"Answer for: {user_text}")
+
+    reg.agent_backends["sarvam_chat"] = _ToolSwitchAgent()
+    app = create_app(cfg, registry=reg, skip_startup_load=True)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/voice") as ws:
+            ready = ws.receive_json()
+            assert ready["type"] == "ready"
+            assert ready["active_voice"] == "sarvam_hinglish_default"
+
+            # 1. Standalone direct switch -> female confirmation spoken in sarvam_female
+            ws.send_json({"type": "text_input", "text": "Switch to a female voice", "language": "en-IN"})
+            saw_vc = None
+            saw_audio_start = None
+            for _ in range(25):
+                msg = ws.receive()
+                if msg.get("text"):
+                    ev = json.loads(msg["text"])
+                    if ev["type"] == "voice_changed":
+                        saw_vc = ev
+                    elif ev["type"] == "audio_start":
+                        saw_audio_start = ev
+                    elif ev["type"] == "audio_end":
+                        ws.send_json({"type": "audio_playback_done", "turn_id": ev["turn_id"]})
+                        break
+            assert saw_vc is not None and saw_vc["active_voice"] == "sarvam_female"
+            assert saw_audio_start is not None and saw_audio_start["voice"] == "sarvam_female"
+
+            # 2. Compound switch -> switches to male AND passes remainder to agent in sarvam_male
+            ws.send_json(
+                {"type": "text_input", "text": "Switch to male voice and tell me a joke", "language": "en-IN"}
+            )
+            saw_vc2 = None
+            saw_start2 = None
+            for _ in range(30):
+                msg = ws.receive()
+                if msg.get("text"):
+                    ev = json.loads(msg["text"])
+                    if ev["type"] == "voice_changed":
+                        saw_vc2 = ev
+                    elif ev["type"] == "audio_start":
+                        saw_start2 = ev
+                    elif ev["type"] == "audio_end":
+                        ws.send_json({"type": "audio_playback_done", "turn_id": ev["turn_id"]})
+                        break
+            assert saw_vc2 is not None and saw_vc2["active_voice"] == "sarvam_male"
+            assert saw_start2 is not None and saw_start2["voice"] == "sarvam_male"
+            assert "tell me a joke" in mock_bulbul.calls[-1]["text"]
+
+            # 3. Mid-turn LLM switch_voice tool switches active voice BEFORE first TTS clause
+            ws.send_json({"type": "set_voice", "voice": "sarvam_female"})
+            for _ in range(10):
+                ev = ws.receive_json()
+                if ev["type"] == "voice_changed":
+                    break
+            ws.send_json({"type": "text_input", "text": "please trigger tool-male now", "language": "en-IN"})
+            saw_start3 = None
+            for _ in range(30):
+                msg = ws.receive()
+                if msg.get("text"):
+                    ev = json.loads(msg["text"])
+                    if ev["type"] == "audio_start":
+                        saw_start3 = ev
+                    elif ev["type"] == "audio_end":
+                        ws.send_json({"type": "audio_playback_done", "turn_id": ev["turn_id"]})
+                        break
+            assert saw_start3 is not None and saw_start3["voice"] == "sarvam_male"

@@ -80,6 +80,85 @@ _CLONE_NAME_SUFFIX_RE = re.compile(
     r"\b(?:as|named|called|call it|name it)\s+([a-zA-Z0-9][a-zA-Z0-9 _-]{0,28})$",
     flags=re.IGNORECASE,
 )
+_VOICE_SWITCH_FEMALE_RE = re.compile(
+    r"(?:^|(?<=\s))(?:"
+    r"(?:switch|change|swap|turn|set)\s+(?:back\s+)?(?:the\s+|your\s+)?(?:voice\s+)?(?:to\s+)?(?:a\s+)?"
+    r"(?:female|woman|women|girl|lady)(?:\s+voice)?|"
+    r"(?:use|speak\s+in|talk\s+in|reply\s+in|sound\s+like)\s+(?:a\s+)?(?:female|woman|girl|lady)(?:\s+voice)?|"
+    r"(?:female|woman|girl)\s+voice(?:\s+mein\s+bolo|\s+please|\s+karo|\s+laga\s*do)?|"
+    r"(?:ladki|mahila|female)\s+ki\s+(?:aawaz|awaz|awaaz)(?:\s+mein\s+bolo|\s+laga\s*do)?|"
+    r"(?:लड़की|महिला|फीमेल)\s+की\s+(?:आवाज़|आवाज)(?:\s+में\s+(?:बोलो|बोलिए))?"
+    r")(?=$|[\s,.!?।])",
+    flags=re.IGNORECASE,
+)
+_VOICE_SWITCH_MALE_RE = re.compile(
+    r"(?:^|(?<=\s))(?:"
+    r"(?:switch|change|swap|turn|set)\s+(?:back\s+)?(?:the\s+|your\s+)?(?:voice\s+)?(?:to\s+)?(?:a\s+)?"
+    r"(?:male|man|men|boy|guy)(?:\s+voice)?|"
+    r"(?:use|speak\s+in|talk\s+in|reply\s+in|sound\s+like)\s+(?:a\s+)?(?:male|man|boy|guy)(?:\s+voice)?|"
+    r"(?:male|man|boy|guy)\s+voice(?:\s+mein\s+bolo|\s+please|\s+karo|\s+laga\s*do)?|"
+    r"(?:ladke|purush|male)\s+ki\s+(?:aawaz|awaz|awaaz)(?:\s+mein\s+bolo|\s+laga\s*do)?|"
+    r"(?:लड़के|पुरुष|मेल)\s+की\s+(?:आवाज़|आवाज)(?:\s+में\s+(?:बोलो|बोलिए))?"
+    r")(?=$|[\s,.!?।])",
+    flags=re.IGNORECASE,
+)
+_VOICE_SWITCH_CLONED_RE = re.compile(
+    r"\b(?:(?:switch|change|go)\s+(?:back\s+)?(?:to\s+)?(?:my\s+)?cloned\s+voice|"
+    r"(?:use|speak\s+in)\s+(?:my\s+)?cloned\s+voice|"
+    r"back\s+to\s+my\s+voice|"
+    r"(?:meri|apni)\s+cloned\s+(?:aawaz|awaz|awaaz)(?:\s+mein\s+bolo)?)\b",
+    flags=re.IGNORECASE,
+)
+_FILLER_PREFIX_RE = re.compile(
+    r"^(?:hey\s+titli|titli|ok|okay|please|pls|can\s+you|could\s+you|now|ab|aur|and|then|toh|,|\s)+",
+    flags=re.IGNORECASE,
+)
+
+
+def extract_voice_switch_command(transcript: str) -> tuple[str | None, str]:
+    """Detect a spoken request to switch voice gender/clone during conversation.
+
+    Returns ``(target, remainder_text)`` where ``target`` is ``"female"``, ``"male"``,
+    ``"cloned"``, or ``None``. When ``remainder_text`` is empty, the caller speaks an
+    immediate confirmation in the newly active voice; when non-empty (e.g.
+    ``"Switch to a female voice and tell me a joke"``), the voice switches first and
+    the remaining request is handled by the agent in that new voice.
+    """
+    raw = (transcript or "").strip()
+    if not raw:
+        return None, ""
+    # Avoid false triggers on very long paragraphs merely discussing gender/voices
+    if len(raw.split()) > 22:
+        return None, ""
+
+    target: str | None = None
+    match: re.Match[str] | None = None
+    for kind, pat in (
+        ("cloned", _VOICE_SWITCH_CLONED_RE),
+        ("female", _VOICE_SWITCH_FEMALE_RE),
+        ("male", _VOICE_SWITCH_MALE_RE),
+    ):
+        m = pat.search(raw)
+        if m is not None:
+            target = kind
+            match = m
+            break
+
+    if target is None or match is None:
+        return None, ""
+
+    # Strip the matched voice-switch clause and check if the user also asked a follow-up question
+    left = raw[: match.start()].strip(" ,.!?-–—।")
+    right = raw[match.end() :].strip(" ,.!?-–—।")
+    left_clean = _FILLER_PREFIX_RE.sub("", left).strip(" ,.!?-–—।")
+    right_clean = _FILLER_PREFIX_RE.sub("", right).strip(" ,.!?-–—।")
+    if right_clean.lower() in ("please", "pls", "now", "abhi", "na", "yaar", "bro", "bhai"):
+        right_clean = ""
+    if left_clean.lower() in ("please", "pls", "now", "abhi", "na", "yaar", "bro", "bhai"):
+        left_clean = ""
+
+    remainder = " ".join(p for p in (left_clean, right_clean) if p).strip()
+    return target, remainder
 
 
 def extract_clone_voice_command(
@@ -469,8 +548,16 @@ class VoiceSessionOrchestrator:
                         voice_name=clone_name,
                         language_code=self._effective_language(),
                     )
-                else:
-                    await self._start_turn(text, language_code=self._effective_language())
+                    return
+                switch_target, remainder = extract_voice_switch_command(text)
+                if switch_target:
+                    await self._handle_voice_switch_request(
+                        switch_target,
+                        remainder=remainder,
+                        language_code=self._effective_language(),
+                    )
+                    return
+                await self._start_turn(text, language_code=self._effective_language())
 
     async def _handle_doc_parse(self, data: dict[str, Any]) -> None:
         """Parse a base64-encoded document via Sarvam Vision and optionally explain it aloud."""
@@ -728,6 +815,17 @@ class VoiceSessionOrchestrator:
             if is_clone_cmd:
                 await self._start_handsfree_clone(
                     voice_name=clone_name,
+                    language_code=effective_lang,
+                )
+                return
+
+            # 1c. Dynamic male / female / cloned voice switching during conversation
+            switch_target, remainder = extract_voice_switch_command(transcript)
+            if switch_target:
+                await self._handle_voice_switch_request(
+                    switch_target,
+                    remainder=remainder,
+                    stt_ms=res.latency_ms,
                     language_code=effective_lang,
                 )
                 return
@@ -1111,6 +1209,96 @@ class VoiceSessionOrchestrator:
                 self.vad.reset()
                 await self.set_state("listening")
 
+    async def _apply_voice_switch(self, target: str) -> tuple[Any | None, str | None]:
+        """Switch active voice to ``female``, ``male``, or latest ``cloned`` profile."""
+        kind = (target or "").strip().lower()
+        chosen_id = ""
+        if kind == "female":
+            for cand in ("sarvam_female", "sarvam_hindi_warm", "sarvam_english_in"):
+                if cand in self.registry.voices:
+                    chosen_id = cand
+                    break
+        elif kind == "male":
+            for cand in ("sarvam_male", "sarvam_hinglish_default", "sarvam_bengali", "sarvam_marathi"):
+                if cand in self.registry.voices:
+                    chosen_id = cand
+                    break
+        elif kind == "cloned":
+            clones = [v for v in self.registry.voices.values() if v.engine == "sarvam_clone"]
+            if clones:
+                chosen_id = clones[-1].id
+            else:
+                return None, "No cloned voice is saved yet. Say 'Clone my voice' first to create one."
+        else:
+            return None, f"Unknown voice target: {target}"
+
+        if not chosen_id:
+            return None, f"No {kind} voice profile is available."
+
+        voice = self.registry.set_active_voice(chosen_id)
+        if voice.engine in self.registry.tts_engines:
+            with contextlib.suppress(Exception):
+                await self.registry.ensure_tts_loaded(voice.engine)
+        await self.send_json(
+            {
+                "type": "voice_changed",
+                "active_voice": voice.id,
+                "engine": voice.engine,
+                "voice": voice.to_public_dict(),
+            }
+        )
+        return voice, None
+
+    async def _handle_voice_switch_request(
+        self,
+        target: str,
+        *,
+        remainder: str = "",
+        stt_ms: float = 0.0,
+        language_code: str = "hi-IN",
+    ) -> None:
+        voice, err = await self._apply_voice_switch(target)
+        if err or voice is None:
+            await self.send_json({"type": "error", "message": err or "Voice switch failed"})
+            await self.set_state("listening")
+            return
+
+        # Compound request ("Switch to a female voice and tell me a joke") -> answer in new voice
+        if remainder:
+            await self._start_turn(remainder, stt_ms=stt_ms, language_code=language_code)
+            return
+
+        # Standalone switch -> speak crisp confirmation immediately in the newly active voice
+        await self._cancel_active_turn(notify_audio_clear=True)
+        self._active_cancel = asyncio.Event()
+        lang = self._effective_language(language_code)
+
+        async def _confirm_switch() -> None:
+            cancel = self._active_cancel
+            try:
+                if lang == "hi-IN":
+                    if target == "female":
+                        reply = "ठीक है, अब मैं महिला आवाज़ में बोल रही हूँ। बताइए, कैसे मदद करूँ?"
+                    elif target == "male":
+                        reply = "ठीक है, अब मैं पुरुष आवाज़ में बोल रहा हूँ। बताइए, कैसे मदद करूँ?"
+                    else:
+                        reply = "ठीक है, अब मैं आपकी क्लोन की हुई आवाज़ में बोल रही हूँ।"
+                else:
+                    if target == "female":
+                        reply = "Done! I have switched to a female voice. How can I help?"
+                    elif target == "male":
+                        reply = "Done! I have switched to a male voice. How can I help?"
+                    else:
+                        reply = f"Done! I have switched back to your cloned voice, {voice.display_name}."
+                await self._speak_direct_message(reply, language_code=lang, cancel=cancel)
+            finally:
+                self._last_activity_ts = time.monotonic()
+                if not cancel.is_set() and not self._closed:
+                    self.vad.reset()
+                    await self.set_state("listening")
+
+        self._active_turn_task = asyncio.create_task(_confirm_switch())
+
     async def _start_turn(
         self,
         user_text: str,
@@ -1158,27 +1346,30 @@ class VoiceSessionOrchestrator:
 
         async def _tts_consumer() -> None:
             nonlocal audio_started, tts_ttfa_ms, pcm_bytes_sent, audio_sample_rate, turn_style
-            try:
-                engine, voice = self.registry.resolve_tts()
-                if not engine.is_ready() and voice.engine in self.registry.tts_engines:
-                    with contextlib.suppress(Exception):
-                        engine = await self.registry.ensure_tts_loaded(voice.engine)
-            except Exception as exc:
-                logger.exception("TTS resolution failed: %s", exc)
-                await self.send_json({"type": "error", "message": f"TTS unavailable: {exc}"})
-                return
-
+            engine = None
+            voice = None
             known_styles = set(_DEFAULT_STYLE_TAGS)
-            if isinstance(voice.params.get("styles"), dict):
-                known_styles.update(str(k).strip().lower() for k in voice.params["styles"].keys())
 
-            audio_sample_rate = engine.sample_rate
             while not cancel.is_set():
                 clause = await tts_queue.get()
                 if clause is None:
                     break
                 if cancel.is_set():
                     break
+                # Resolve TTS lazily on first clause so mid-turn switch_voice tools take effect immediately
+                if engine is None or voice is None:
+                    try:
+                        engine, voice = self.registry.resolve_tts()
+                        if not engine.is_ready() and voice.engine in self.registry.tts_engines:
+                            with contextlib.suppress(Exception):
+                                engine = await self.registry.ensure_tts_loaded(voice.engine)
+                        if isinstance(voice.params.get("styles"), dict):
+                            known_styles.update(str(k).strip().lower() for k in voice.params["styles"].keys())
+                        audio_sample_rate = engine.sample_rate
+                    except Exception as exc:
+                        logger.exception("TTS resolution failed: %s", exc)
+                        await self.send_json({"type": "error", "message": f"TTS unavailable: {exc}"})
+                        return
                 m = _LEADING_STYLE_TAG_RE.match(clause)
                 if m and m.group(1).strip().lower() in known_styles:
                     turn_style = m.group(1).strip().lower()
@@ -1270,6 +1461,8 @@ class VoiceSessionOrchestrator:
                 if ev.type == AgentEventType.RUN_STARTED:
                     self._active_run_id = ev.run_id
                 elif ev.type == AgentEventType.TOOL_STARTED:
+                    if ev.tool == "switch_voice" and ev.preview:
+                        await self._apply_voice_switch(ev.preview)
                     await self.set_state("tool_running", tool=ev.tool, preview=ev.preview)
                 elif ev.type == AgentEventType.TOOL_COMPLETED:
                     if not audio_started:

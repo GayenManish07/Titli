@@ -50,6 +50,8 @@ DEFAULT_SYSTEM_PROMPT = (
     "on their computer (for example on Desktop, Downloads, Documents, or in the current folder), NEVER ask "
     "them to dictate a full file path — immediately call find_local_files first to locate it, then call "
     "parse_indian_document (for PDFs/images) or read_local_file (for text/markdown/code/CSV/JSON). "
+    "When the user asks you to switch, change, or speak in a male voice, female voice, or their cloned voice "
+    "(in any language), immediately call switch_voice before replying so your reply is spoken in that voice. "
     "You may optionally start a reply with one subtle tone tag such as [warm], [playful], [casual], "
     "[thoughtful], or [formal] when appropriate."
 )
@@ -212,6 +214,27 @@ SARVAM_TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     },
                 },
                 "required": ["file_path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "switch_voice",
+            "description": (
+                "Switch the assistant's active speaking voice immediately during the conversation "
+                "between 'female', 'male', or the user's saved 'cloned' voice."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "enum": ["female", "male", "cloned"],
+                        "description": "Desired voice gender or cloned voice ('female', 'male', or 'cloned').",
+                    },
+                },
+                "required": ["target"],
             },
         },
     },
@@ -920,6 +943,11 @@ class SarvamChatAgentBackend(AgentBackend):
                     language=str(arguments.get("language") or "en-IN"),
                     output_format=str(arguments.get("output_format") or "md"),
                 )
+            elif name == "switch_voice":
+                target = str(arguments.get("target") or "").strip().lower()
+                if target not in ("female", "male", "cloned"):
+                    raise ValueError("target must be 'female', 'male', or 'cloned'")
+                res = {"ok": True, "switched_to": target}
             elif name == "get_supported_languages":
                 res = self.tool_get_supported_languages()
             else:
@@ -1123,7 +1151,11 @@ class SarvamChatAgentBackend(AgentBackend):
                     except ValueError:
                         parsed_args = {}
 
-                    preview = raw_args[:140]
+                    preview = (
+                        str(parsed_args.get("target") or "").strip().lower()
+                        if fn_name == "switch_voice"
+                        else raw_args[:140]
+                    )
                     yield AgentEvent(
                         type=AgentEventType.TOOL_STARTED,
                         run_id=run_id,
