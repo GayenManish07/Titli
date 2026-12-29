@@ -8,18 +8,18 @@
 [![Zero GPU](https://img.shields.io/badge/VRAM-0_GB_(Zero--GPU)-7c3aed?style=for-the-badge)](#-why-titli)
 [![Indian Languages](https://img.shields.io/badge/Languages-22_Indic_%2B_EN--IN-db2777?style=for-the-badge)](#-pan-indian-language--voice-matrix)
 [![Voice Cloning](https://img.shields.io/badge/Voice_Cloning-12s_Instant-9333ea?style=for-the-badge)](#-one-click-12-second-instant-voice-cloning)
-[![Tests](https://img.shields.io/badge/Tests-60%2F60_Passing-10b981?style=for-the-badge)](#-2-minute-quickstart)
+[![Tests](https://img.shields.io/badge/Tests-60%2F60_Passing-10b981?style=for-the-badge)](#-how-to-run-it)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=for-the-badge)](LICENSE)
 
 <br />
 
-[**Meet Titli**](#-meet-titli-तितली) · [**7 Sarvam Products**](#-all-7-sarvam-ai-products-in-one-loop) · [**Quickstart**](#-2-minute-quickstart) · [**12s Voice Cloning**](#-one-click-12-second-instant-voice-cloning) · [**Languages**](#-pan-indian-language--voice-matrix) · [**Demo Script**](#-2-minute-live-hackathon-demo-script) · [**Architecture**](#-architecture)
+[**What It Does**](#-what-it-does) · [**Sarvam AI Products Used**](#-sarvam-ai-products-used) · [**How to Run It**](#-how-to-run-it) · [**12s Voice Cloning**](#-one-click-12-second-instant-voice-cloning) · [**Languages**](#-pan-indian-language--voice-matrix) · [**Demo Script**](#-2-minute-live-hackathon-demo-script) · [**Architecture**](#-architecture)
 
 </div>
 
 ---
 
-## ✨ Meet Titli (तितली)
+## ✨ What It Does
 
 <table>
 <tr>
@@ -43,9 +43,9 @@
 
 ---
 
-## 🔥 All 7 Sarvam AI Products in One Loop
+## 🔥 Sarvam AI Products Used
 
-Every stage of Titli's real-time voice pipeline is powered natively by Sarvam AI — **all verified live** via `scripts/verify_sarvam_setup.py --live`:
+Titli uses **7 Sarvam AI products** end-to-end through a single `SARVAM_API_KEY` — **all verified live** via `scripts/verify_sarvam_setup.py --live`:
 
 | # | Sarvam AI Product | Model / Endpoint | Role Inside Titli | Live Verified |
 | :-: | :--- | :--- | :--- | :---: |
@@ -74,7 +74,7 @@ Every stage of Titli's real-time voice pipeline is powered natively by Sarvam AI
 
 ---
 
-## 🚀 2-Minute Quickstart
+## 🚀 How to Run It
 
 > **Prerequisites:** Python **3.11+** (no GPU/PyTorch needed), Node.js **20+** (for the Electron butterfly overlay), and a **Sarvam AI API key** from [dashboard.sarvam.ai](https://dashboard.sarvam.ai).
 
@@ -83,13 +83,13 @@ Every stage of Titli's real-time voice pipeline is powered natively by Sarvam AI
 git clone https://github.com/GayenManish07/Titli.git
 cd Titli
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -e .\server
+.\.venv\Scripts\Activate.ps1        # macOS/Linux: source .venv/bin/activate
+pip install -e .\server             # macOS/Linux: pip install -e ./server
 ```
 
 ### 2. Add Your `SARVAM_API_KEY`
 ```powershell
-Copy-Item .env.example .env
+Copy-Item .env.example .env         # macOS/Linux: cp .env.example .env
 ```
 Edit `.env` (gitignored) and replace the placeholder:
 ```ini
@@ -99,7 +99,7 @@ VOICE_HUB_API_KEY=your_voice_hub_api_key_here
 HERMES_API_KEY=your_hermes_api_key_here
 ```
 
-### 3. Verify All 5 Live Sarvam Checks
+### 3. Verify Your Setup & Live Sarvam Connectivity
 ```powershell
 # Offline module, voice & placeholder audit
 python scripts\verify_sarvam_setup.py
@@ -110,8 +110,16 @@ python scripts\verify_sarvam_setup.py --live
 
 ### 4. Launch Titli
 ```powershell
-# Double-click start.bat, or run from PowerShell (auto-installs & builds overlay on first run):
-.\launch.ps1 -Show
+# Windows (all-in-one: starts Voice Hub + installs/builds & launches Electron butterfly):
+.\launch.ps1 -Show                  # or double-click start.bat
+```
+Or run manually on **any OS** (two terminals):
+```bash
+# Terminal 1 — Start the Zero-GPU Voice Hub on http://127.0.0.1:8085
+PYTHONPATH=./server python -m hermes_sarvam.app --config config.yaml
+
+# Terminal 2 — Launch the Electron butterfly overlay (or test via: python scripts/demo_cli.py)
+npm --prefix overlay install && npm --prefix overlay start
 ```
 Press **`Alt+Space`** (or click the pink butterfly tray icon) anytime to summon or dismiss Titli.
 
