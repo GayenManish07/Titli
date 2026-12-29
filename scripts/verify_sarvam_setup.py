@@ -445,7 +445,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Run 5 live connectivity tests (Sarvam 105B, Bulbul, Saaras v4, Prism /v2/systemone, Instant Voice Cloning GET /voices).",
+        help=(
+            "Run 5 live connectivity tests "
+            "(Sarvam 105B, Bulbul, Saaras v4, Prism /v2/systemone, Instant Voice Cloning GET /voices)."
+        ),
     )
     parser.add_argument(
         "--json",
@@ -513,7 +516,10 @@ def main(argv: list[str] | None = None) -> int:
     dotenv_raw = _read_dotenv_raw(dotenv_path)
 
     if is_placeholder_fn is None:
-        is_placeholder_fn = lambda v: (not v) or str(v).strip().lower().startswith("your_")
+        def _fallback_is_placeholder(v: str) -> bool:
+            return (not v) or str(v).strip().lower().startswith("your_")
+
+        is_placeholder_fn = _fallback_is_placeholder
 
     sarvam_status = _classify_key("SARVAM_API_KEY", dotenv_raw, is_placeholder_fn)
     hermes_status = _classify_key("HERMES_API_KEY", dotenv_raw, is_placeholder_fn)

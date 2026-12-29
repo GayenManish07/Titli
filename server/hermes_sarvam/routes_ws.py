@@ -423,7 +423,10 @@ class VoiceSessionOrchestrator:
             clipped = content[:6000]
             prompt = (
                 custom_prompt
-                or f"The user dropped a document named '{filename}'. Briefly summarize and explain its key points in spoken language."
+                or (
+                    f"The user dropped a document named '{filename}'. "
+                    "Briefly summarize and explain its key points in spoken language."
+                )
             )
             turn_text = f"{prompt}\n\nDocument content:\n{clipped}"
             self._last_activity_ts = time.monotonic()

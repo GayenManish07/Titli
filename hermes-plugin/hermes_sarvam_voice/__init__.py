@@ -2,7 +2,7 @@
 
 Install into Hermes Agent:
     Copy this folder to ``~/.hermes/plugins/hermes_sarvam_voice`` (or run
-    ``hermes plugins install d:\\coding\\voice_clone\\hermes-sarvam-voice\\hermes-plugin\\hermes_sarvam_voice``),
+    ``hermes plugins install ./hermes-plugin/hermes_sarvam_voice`` from the Titli repo root),
     enable ``hermes_sarvam_voice`` under ``plugins.enabled``, and set:
 
         tts:

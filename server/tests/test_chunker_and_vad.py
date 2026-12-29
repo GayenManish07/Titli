@@ -1,4 +1,6 @@
-"""Unit tests for ClauseChunker (think strip, Indic danda, dual-stage), UtteranceVAD, BargeInDetector, and matches_command_phrase."""
+"""Unit tests for ClauseChunker (think strip, Indic danda, dual-stage), UtteranceVAD, BargeInDetector,
+and matches_command_phrase.
+"""
 
 from __future__ import annotations
 

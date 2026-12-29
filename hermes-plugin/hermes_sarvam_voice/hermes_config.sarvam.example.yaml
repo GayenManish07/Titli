@@ -6,8 +6,8 @@
 #   HERMES_API_KEY=your_hermes_api_key_here
 #   VOICE_HUB_API_KEY=your_voice_hub_api_key_here
 #
-# Install plugin:
-#   hermes plugins install d:\coding\voice_clone\hermes-sarvam-voice\hermes-plugin\hermes_sarvam_voice
+# Install plugin (from the Titli repo root):
+#   hermes plugins install ./hermes-plugin/hermes_sarvam_voice
 
 model:
   provider: custom

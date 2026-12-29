@@ -260,7 +260,7 @@ python scripts\demo_cli.py status
 ## Repository Layout
 
 ```text
-Titli/ (hermes-sarvam-voice/)
+Titli/
 ├── README.md                          # You are here
 ├── docs/ARCHITECTURE.md               # Deep technical spec & wire protocols for all 7 Sarvam products
 ├── config.yaml                        # Central configuration (zero-GPU Sarvam defaults)

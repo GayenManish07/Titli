@@ -1,8 +1,8 @@
 """Repository-wide security & placeholder-hygiene verification tests.
 
-Scans every text file in `hermes-sarvam-voice/` to guarantee:
+Scans every text file in the Titli repository to guarantee:
 1. ZERO real API keys or live secrets anywhere in the repository.
-2. ZERO references to forbidden local key files.
+2. ZERO references to forbidden local key files or hardcoded developer machine paths.
 3. `.env.example`, `config.yaml`, and `hermes_config.sarvam.example.yaml` all use clean placeholders.
 """
 
@@ -34,6 +34,10 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("GitHub PAT (ghp_/github_pat_)", re.compile(r"\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})\b")),
     ("Private key PEM block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
 ]
+_LOCAL_PATH_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("Hardcoded Windows user path", re.compile(r"[A-Za-z]:\\\\?Users\\\\?[A-Za-z0-9._-]+", re.I)),
+    ("Hardcoded local workspace path", re.compile(r"d:\\\\?coding\\\\?voice_clone", re.I)),
+]
 
 _ENV_ASSIGN_RE = re.compile(
     r"^\s*(SARVAM_API_KEY|HERMES_API_KEY|VOICE_HUB_API_KEY)\s*=\s*([^\s#]+)",
@@ -60,7 +64,7 @@ def _iter_repo_text_files() -> list[Path]:
 
 def test_zero_real_api_keys_and_zero_forbidden_references() -> None:
     text_files = _iter_repo_text_files()
-    assert len(text_files) >= 25, "Expected full project tree under hermes-sarvam-voice/"
+    assert len(text_files) >= 25, "Expected full project tree under Titli/"
 
     violations: list[str] = []
     for path in text_files:
@@ -78,6 +82,12 @@ def test_zero_real_api_keys_and_zero_forbidden_references() -> None:
         for label, pat in _SECRET_PATTERNS:
             if pat.search(content):
                 violations.append(f"{rel}: matched {label}")
+
+        # 2b. Never leak hardcoded local developer machine paths in committed files
+        if rel != "server/tests/test_security_and_placeholders.py":
+            for label, pat in _LOCAL_PATH_PATTERNS:
+                if pat.search(content):
+                    violations.append(f"{rel}: matched {label}")
 
         # 3. Direct KEY=value assignments in config/env/docs must be placeholders or variable refs
         if not rel.startswith("server/tests/"):
