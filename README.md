@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/titli-banner.png" alt="Titli (तितली) — Zero-GPU Pan-Indian Voice OS Agent powered by all 7 Sarvam AI products" width="100%" />
+<img src="assets/titli-banner.png" alt="Titli (तितली) — an ode to the butterfly in our lives" width="100%" />
 
 <br /><br />
 
