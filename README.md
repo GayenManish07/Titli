@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/titli-banner.png" alt="Titli (तितली) — an ode to the butterfly in our lives" width="100%" />
+<img src="assets/titli-banner.png" alt="Titli (तितली) — an ode to that butterfly in our lives" width="100%" />
 
 <br /><br />
 
