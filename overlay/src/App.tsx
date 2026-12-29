@@ -200,6 +200,15 @@ export function App() {
   const [cloneSubmitting, setCloneSubmitting] = useState(false)
   const [cloneSpeakGreeting, setCloneSpeakGreeting] = useState(true)
   const [cloneNotice, setCloneNotice] = useState<string | null>(null)
+  const [handsfreeClone, setHandsfreeClone] = useState<{
+    active: boolean
+    processing: boolean
+    name: string
+    elapsed: number
+    remaining: number
+    duration: number
+    rms: number
+  } | null>(null)
 
   const clientRef = useRef<VoiceClient | null>(null)
   const audioInputRef = useRef<HTMLInputElement | null>(null)
@@ -644,6 +653,7 @@ export function App() {
             revealOrb()
           },
           onDismiss: () => {
+            setHandsfreeClone(null)
             concealOrb()
           },
           onTranscript: (role, text, _final, lang) => {
@@ -691,7 +701,54 @@ export function App() {
             setMics(list)
             setActiveMicId(curId)
           },
+          onHandsfreeCloneStart: (info) => {
+            setErrorMsg(null)
+            setHandsfreeClone({
+              active: true,
+              processing: false,
+              name: info.name,
+              elapsed: 0,
+              remaining: info.durationS,
+              duration: info.durationS,
+              rms: 0,
+            })
+            revealOrb()
+          },
+          onHandsfreeCloneProgress: (info) => {
+            setHandsfreeClone({
+              active: true,
+              processing: false,
+              name: info.name,
+              elapsed: info.elapsedS,
+              remaining: info.remainingS,
+              duration: info.durationS,
+              rms: info.rms,
+            })
+          },
+          onHandsfreeCloneComplete: (info) => {
+            setHandsfreeClone((prev) =>
+              prev
+                ? { ...prev, active: true, processing: true, elapsed: prev.duration, remaining: 0 }
+                : {
+                    active: true,
+                    processing: true,
+                    name: info.name,
+                    elapsed: info.durationS,
+                    remaining: 0,
+                    duration: info.durationS,
+                    rms: 0,
+                  },
+            )
+          },
+          onVoiceCloned: (info) => {
+            setHandsfreeClone(null)
+            if (info.profileId) {
+              setActiveVoice(info.profileId)
+            }
+            setCaption(`Cloned voice active: ${info.displayName}`)
+          },
           onError: (msg) => {
+            setHandsfreeClone(null)
             setErrorMsg(msg)
             revealOrb()
           },
@@ -1377,6 +1434,52 @@ export function App() {
                     )}
                   </div>
                 </div>
+
+                {handsfreeClone?.active && (
+                  <div className="hf-clone-banner">
+                    <div className="hf-clone-row">
+                      <span className="hf-clone-label">
+                        {handsfreeClone.processing
+                          ? `Cloning "${handsfreeClone.name}" with Sarvam AI…`
+                          : `Speak naturally (${handsfreeClone.remaining.toFixed(1)}s left)`}
+                      </span>
+                      {!handsfreeClone.processing && (
+                        <button
+                          type="button"
+                          className="setup-dismiss"
+                          title="Cancel voice cloning"
+                          onClick={() => {
+                            setHandsfreeClone(null)
+                            clientRef.current?.sendControl({ type: 'cancel' })
+                          }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                    <div className="clone-rec-status">
+                      <div className="clone-progress-track">
+                        <div
+                          className="clone-progress-fill"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              (handsfreeClone.elapsed / Math.max(0.1, handsfreeClone.duration)) * 100,
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                      {!handsfreeClone.processing && (
+                        <span className="hud-mic-meter" title="Live recording level">
+                          <span
+                            className="hud-mic-fill"
+                            style={{ width: `${Math.round(Math.min(1, handsfreeClone.rms) * 100)}%` }}
+                          />
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {errorMsg ? (
                   <div className="hud-caption">{errorMsg}</div>

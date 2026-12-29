@@ -80,6 +80,21 @@ export interface VoiceClientCallbacks {
   onVoicesReloaded?: (info: { activeVoice: string; voices: OrbVoiceItem[] }) => void
   onModeChanged: (mode: string) => void
   onMicDevices?: (mics: OrbMicItem[], activeMicId: string) => void
+  onHandsfreeCloneStart?: (info: { durationS: number; name: string; language: string }) => void
+  onHandsfreeCloneProgress?: (info: {
+    elapsedS: number
+    remainingS: number
+    durationS: number
+    rms: number
+    name: string
+  }) => void
+  onHandsfreeCloneComplete?: (info: { durationS: number; name: string }) => void
+  onVoiceCloned?: (info: {
+    profileId: string
+    voiceId: string
+    displayName: string
+    handsfree: boolean
+  }) => void
   onError: (message: string) => void
 }
 
@@ -453,6 +468,36 @@ export class VoiceClient {
         break
       case 'mode_changed':
         this.cb.onModeChanged(String(msg.mode || ''))
+        break
+      case 'clone_recording_start':
+        this.cb.onHandsfreeCloneStart?.({
+          durationS: Number(msg.duration_s || 12),
+          name: String(msg.name || 'My Voice'),
+          language: extractLangField(msg) || 'hi-IN',
+        })
+        break
+      case 'clone_recording_progress':
+        this.cb.onHandsfreeCloneProgress?.({
+          elapsedS: Number(msg.elapsed_s || 0),
+          remainingS: Number(msg.remaining_s || 0),
+          durationS: Number(msg.duration_s || 12),
+          rms: Number(msg.rms || 0),
+          name: String(msg.name || 'My Voice'),
+        })
+        break
+      case 'clone_recording_complete':
+        this.cb.onHandsfreeCloneComplete?.({
+          durationS: Number(msg.duration_s || 0),
+          name: String(msg.name || 'My Voice'),
+        })
+        break
+      case 'voice_cloned':
+        this.cb.onVoiceCloned?.({
+          profileId: String(msg.profile_id || ''),
+          voiceId: String(msg.voice_id || ''),
+          displayName: String(msg.display_name || 'Cloned Voice'),
+          handsfree: Boolean(msg.handsfree),
+        })
         break
       case 'error':
         this.cb.onError(String(msg.message || 'Voice error'))

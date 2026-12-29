@@ -31,13 +31,25 @@ from urllib.parse import urlparse
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from .audio_utils import rms_int16
+from .audio_utils import pcm_to_wav_bytes, rms_int16
 from .chunker import ClauseChunker
-from .config import SARVAM_LANGUAGES, get_language_info, normalize_language_code
+from .config import SARVAM_LANGUAGES, get_language_info, is_placeholder_key, normalize_language_code
 from .interfaces.agent import AgentEventType
 from .registry import ModuleRegistry
-from .routes_sarvam import parse_document_with_sarvam
-from .vad import BargeInDetector, SarvamPrismIntentGate, UtteranceVAD, matches_command_phrase
+from .routes_sarvam import (
+    _index_local_clone_profiles,
+    _resolve_clone_profile_id,
+    _write_clone_voice_manifest,
+    create_sarvam_cloned_voice,
+    parse_document_with_sarvam,
+)
+from .vad import (
+    BargeInDetector,
+    SarvamPrismIntentGate,
+    UtteranceVAD,
+    matches_command_phrase,
+    normalize_spoken_command,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -48,6 +60,66 @@ _LEADING_STYLE_TAG_RE = re.compile(r"^\s*\[([a-zA-Z0-9_-]{2,24})\]\s*")
 _DEFAULT_STYLE_TAGS = frozenset(
     {"playful", "casual", "thoughtful", "formal", "warm", "cheerful", "calm", "excited", "friendly"}
 )
+_DEFAULT_CLONE_VOICE_PHRASES: tuple[str, ...] = (
+    "clone my voice",
+    "clone voice",
+    "copy my voice",
+    "learn my voice",
+    "speak in my voice",
+    "use my voice",
+    "meri aawaz clone karo",
+    "meri awaz clone karo",
+    "meri aawaz copy karo",
+    "meri aawaz mein bolo",
+    "मेरी आवाज़ क्लोन करो",
+    "मेरी आवाज क्लोन करो",
+    "मेरी आवाज़ कॉपी करो",
+    "मेरी आवाज़ में बोलो",
+)
+_CLONE_NAME_SUFFIX_RE = re.compile(
+    r"\b(?:as|named|called|call it|name it)\s+([a-zA-Z0-9][a-zA-Z0-9 _-]{0,28})$",
+    flags=re.IGNORECASE,
+)
+
+
+def extract_clone_voice_command(
+    transcript: str,
+    phrases: list[str] | tuple[str, ...] = _DEFAULT_CLONE_VOICE_PHRASES,
+) -> tuple[bool, str | None]:
+    """Detect a hands-free voice cloning trigger and optional custom voice name.
+
+    Supports direct phrases (e.g. ``"clone my voice"``, ``"meri aawaz clone karo"``,
+    ``"Hey Titli, clone my voice"``) and optional name suffixes such as
+    ``"clone my voice as Manish"``.
+    """
+    norm = normalize_spoken_command(transcript)
+    if not norm:
+        return False, None
+    words = norm.split()
+    if len(words) > 12:
+        return False, None
+
+    extracted_name: str | None = None
+    body = norm
+    m_name = _CLONE_NAME_SUFFIX_RE.search(norm)
+    if m_name:
+        cand = m_name.group(1).strip()
+        if cand:
+            extracted_name = " ".join(w.capitalize() for w in cand.split()[:3])
+        body = norm[: m_name.start()].strip()
+
+    for raw in phrases:
+        p = normalize_spoken_command(raw)
+        if not p:
+            continue
+        if (
+            body == p
+            or body.startswith(p + " ")
+            or body.endswith(" " + p)
+            or f" {p} " in f" {body} "
+        ):
+            return True, extracted_name
+    return False, None
 
 
 async def broadcast_voices_reloaded(registry: ModuleRegistry) -> None:
@@ -110,6 +182,11 @@ class VoiceSessionOrchestrator:
         self.approval_no_phrases: list[str] = list(
             turn_cfg.get("approval_no_phrases") or ["deny", "reject", "no", "cancel"]
         )
+        self.clone_voice_duration_s: float = float(turn_cfg.get("clone_voice_duration_s", 12.0))
+        self.clone_settle_s: float = float(turn_cfg.get("clone_settle_s", 0.35))
+        self.clone_voice_phrases: list[str] = list(
+            turn_cfg.get("clone_voice_phrases") or list(_DEFAULT_CLONE_VOICE_PHRASES)
+        )
 
         injected_client = getattr(ws.app.state, "sarvam_http_client", None)
         self.prism_gate = SarvamPrismIntentGate(
@@ -122,6 +199,14 @@ class VoiceSessionOrchestrator:
 
         self._ptt_active = False
         self._ptt_buf = bytearray()
+        self._clone_capture_active = False
+        self._clone_buf = bytearray()
+        self._clone_target_bytes = 0
+        self._clone_duration_s = self.clone_voice_duration_s
+        self._clone_name = "My Voice"
+        self._clone_language = "hi-IN"
+        self._clone_last_progress_ts = 0.0
+        self._clone_capture_done = asyncio.Event()
         self._active_turn_task: asyncio.Task[None] | None = None
         self._active_cancel = asyncio.Event()
         self._active_run_id: str = ""
@@ -228,6 +313,7 @@ class VoiceSessionOrchestrator:
                 and self.state == "listening"
                 and self._pending_approval is None
                 and not self._ptt_active
+                and not self._clone_capture_active
                 and not self.vad._confirmed
                 and (time.monotonic() - self._last_activity_ts) >= self.idle_dismiss_s
             ):
@@ -349,6 +435,17 @@ class VoiceSessionOrchestrator:
                 await self.send_json({"type": "error", "message": str(exc)})
         elif ctype == "doc_parse":
             await self._handle_doc_parse(data)
+        elif ctype == "start_handsfree_clone":
+            req_name = str(data.get("name") or "").strip() or None
+            req_lang = str(data.get("language") or data.get("language_code") or "").strip() or None
+            req_dur = data.get("duration_s")
+            dur_override = float(req_dur) if isinstance(req_dur, (int, float)) and req_dur > 0 else None
+            self._last_activity_ts = time.monotonic()
+            await self._start_handsfree_clone(
+                voice_name=req_name,
+                language_code=req_lang,
+                duration_s=dur_override,
+            )
         elif ctype == "new_session":
             await self._cancel_active_turn(notify_audio_clear=True)
             self.session_id = f"hermes-sarvam-{uuid.uuid4().hex[:8]}"
@@ -366,7 +463,14 @@ class VoiceSessionOrchestrator:
                     self.detected_language = norm_l
             if text:
                 self._last_activity_ts = time.monotonic()
-                await self._start_turn(text, language_code=self._effective_language())
+                is_clone_cmd, clone_name = extract_clone_voice_command(text, self.clone_voice_phrases)
+                if is_clone_cmd:
+                    await self._start_handsfree_clone(
+                        voice_name=clone_name,
+                        language_code=self._effective_language(),
+                    )
+                else:
+                    await self._start_turn(text, language_code=self._effective_language())
 
     async def _handle_doc_parse(self, data: dict[str, Any]) -> None:
         """Parse a base64-encoded document via Sarvam Vision and optionally explain it aloud."""
@@ -447,6 +551,9 @@ class VoiceSessionOrchestrator:
         self.vad.reset()
         self._ptt_active = False
         self._ptt_buf.clear()
+        self._clone_capture_active = False
+        self._clone_buf.clear()
+        self._clone_capture_done.set()
         if wake := self.registry.get_wake():
             wake.reset()
         await self.send_json({"type": "dismissed", "reason": reason})
@@ -481,6 +588,29 @@ class VoiceSessionOrchestrator:
             )
             self._audio_peak_rms = 0.0
             self._last_audio_log_ts = now
+
+        # 0. Hands-free voice cloning capture bypasses VAD so pauses never clip the 12s sample
+        if self._clone_capture_active:
+            self._clone_buf.extend(pcm_int16)
+            self._last_activity_ts = now
+            elapsed_s = len(self._clone_buf) / float(16000 * 2)
+            done_now = len(self._clone_buf) >= self._clone_target_bytes
+            if done_now or (now - self._clone_last_progress_ts) >= 0.2:
+                self._clone_last_progress_ts = now
+                await self.send_json(
+                    {
+                        "type": "clone_recording_progress",
+                        "elapsed_s": round(min(elapsed_s, self._clone_duration_s), 2),
+                        "remaining_s": round(max(0.0, self._clone_duration_s - elapsed_s), 2),
+                        "duration_s": self._clone_duration_s,
+                        "rms": round(min(1.0, frame_rms / 6000.0), 3),
+                        "name": self._clone_name,
+                    }
+                )
+            if done_now:
+                self._clone_capture_active = False
+                self._clone_capture_done.set()
+            return
 
         # 1. Push-to-talk capture overrides VAD
         if self._ptt_active:
@@ -592,6 +722,16 @@ class VoiceSessionOrchestrator:
             await self._dismiss("voice_command")
             return
 
+        # 1b. Hands-free voice cloning keyword ("clone my voice", "meri aawaz clone karo", ...)
+        if self._pending_approval is None:
+            is_clone_cmd, clone_name = extract_clone_voice_command(transcript, self.clone_voice_phrases)
+            if is_clone_cmd:
+                await self._start_handsfree_clone(
+                    voice_name=clone_name,
+                    language_code=effective_lang,
+                )
+                return
+
         # 2. Multilingual Sarvam Prism intent gate fallback when local regex didn't match
         if self.prism_gate.is_available:
             prism_intent = await self.prism_gate.classify(
@@ -645,6 +785,9 @@ class VoiceSessionOrchestrator:
         self._active_cancel.set()
         self._playback_done_event.set()
         self._pending_approval = None
+        self._clone_capture_active = False
+        self._clone_capture_done.set()
+        self._clone_buf.clear()
         run_id = self._active_run_id
         self._active_run_id = ""
 
@@ -662,6 +805,311 @@ class VoiceSessionOrchestrator:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
+
+    async def _speak_direct_message(
+        self,
+        text: str,
+        *,
+        language_code: str,
+        cancel: asyncio.Event,
+        allow_barge_in: bool = True,
+    ) -> bool:
+        """Synthesize and play a direct assistant line, waiting for audio_playback_done."""
+        turn_id = uuid.uuid4().hex[:8]
+        tts, voice = self.registry.resolve_tts()
+        sample_rate = getattr(tts, "sample_rate", int(self.cfg.tts.get("sample_rate", 24000)))
+        prev_barge = self.barge_in_enabled
+        if not allow_barge_in:
+            self.barge_in_enabled = False
+
+        pcm_bytes_sent = 0
+        audio_started = False
+        try:
+            await self.send_json(
+                {
+                    "type": "transcript",
+                    "role": "assistant",
+                    "text": text,
+                    "language": language_code,
+                    "final": True,
+                    "turn_id": turn_id,
+                }
+            )
+            async for pcm in tts.stream_pcm(
+                text,
+                voice,
+                cancel=cancel,
+                language_code=language_code,
+            ):
+                if cancel.is_set():
+                    return False
+                if not audio_started:
+                    audio_started = True
+                    self.barge_in.reset()
+                    await self.set_state("speaking")
+                    await self.send_json(
+                        {
+                            "type": "audio_start",
+                            "turn_id": turn_id,
+                            "sample_rate": sample_rate,
+                            "channels": 1,
+                            "voice": voice.id,
+                            "engine": voice.engine,
+                            "language": language_code,
+                        }
+                    )
+                pcm_bytes_sent += len(pcm)
+                await self.send_bytes(pcm)
+
+            if audio_started and not cancel.is_set():
+                self._playback_turn_id = turn_id
+                self._playback_done_event.clear()
+                await self.send_json({"type": "audio_end", "turn_id": turn_id})
+                audio_dur_s = pcm_bytes_sent / float(max(1, sample_rate * 2))
+                wait_timeout_s = min(30.0, max(1.5, audio_dur_s + 2.0))
+                done_wait = asyncio.create_task(self._playback_done_event.wait())
+                cancel_wait = asyncio.create_task(cancel.wait())
+                try:
+                    await asyncio.wait(
+                        {done_wait, cancel_wait},
+                        timeout=wait_timeout_s,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    for t in (done_wait, cancel_wait):
+                        if not t.done():
+                            t.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await t
+            return not cancel.is_set()
+        except Exception as exc:
+            logger.exception("Direct TTS message failed: %s", exc)
+            return False
+        finally:
+            self.barge_in_enabled = prev_barge
+
+    async def _start_handsfree_clone(
+        self,
+        *,
+        voice_name: str | None = None,
+        language_code: str | None = None,
+        duration_s: float | None = None,
+    ) -> None:
+        await self._cancel_active_turn(notify_audio_clear=True)
+        self._active_cancel = asyncio.Event()
+        lang = self._effective_language(language_code)
+        dur = float(duration_s if duration_s is not None else self.clone_voice_duration_s)
+        dur = max(0.25, min(30.0, dur))
+        clean_name = (voice_name or "My Voice").strip() or "My Voice"
+        self._active_turn_task = asyncio.create_task(
+            self._run_handsfree_clone(
+                voice_name=clean_name,
+                language_code=lang,
+                duration_s=dur,
+            )
+        )
+
+    async def _run_handsfree_clone(
+        self,
+        *,
+        voice_name: str,
+        language_code: str,
+        duration_s: float,
+    ) -> None:
+        """Hands-free voice cloning: spoken cue -> 12s mic capture -> Sarvam clone -> cloned greeting."""
+        cancel = self._active_cancel
+        clone_lang = normalize_language_code(language_code)
+        if clone_lang == "unknown":
+            clone_lang = "hi-IN"
+
+        if is_placeholder_key(self.cfg.sarvam_api_key):
+            await self.send_json(
+                {
+                    "type": "error",
+                    "message": "SARVAM_API_KEY is not configured. Add it in .env to clone your voice.",
+                }
+            )
+            await self.set_state("listening")
+            return
+
+        try:
+            # 1. Speak hands-free instruction cue and wait for speaker drain before recording
+            secs_int = max(1, int(round(duration_s)))
+            if clone_lang == "hi-IN":
+                cue_text = f"बिल्कुल! अब {secs_int} सेकंड तक आराम से बोलिए, मैं आपकी आवाज़ सीख रही हूँ।"
+            else:
+                cue_text = f"Sure! Speak naturally for {secs_int} seconds now so I can learn your voice."
+
+            ok_cue = await self._speak_direct_message(
+                cue_text,
+                language_code=clone_lang,
+                cancel=cancel,
+                allow_barge_in=False,
+            )
+            if not ok_cue or cancel.is_set():
+                return
+
+            # Brief anti-echo settle so trailing speaker reverb never enters the voice sample
+            if self.clone_settle_s > 0:
+                await asyncio.sleep(self.clone_settle_s)
+            if cancel.is_set():
+                return
+
+            # 2. Capture raw 16 kHz mono PCM straight from the live mic stream
+            self.vad.reset()
+            self._clone_buf.clear()
+            self._clone_duration_s = duration_s
+            self._clone_target_bytes = int(16000 * 2 * duration_s)
+            self._clone_name = voice_name
+            self._clone_language = clone_lang
+            self._clone_last_progress_ts = 0.0
+            self._clone_capture_done.clear()
+            self._clone_capture_active = True
+
+            await self.set_state("listening", preview=f"Recording your voice ({secs_int}s)...")
+            await self.send_json(
+                {
+                    "type": "clone_recording_start",
+                    "duration_s": duration_s,
+                    "name": voice_name,
+                    "language": clone_lang,
+                }
+            )
+
+            cap_wait = asyncio.create_task(self._clone_capture_done.wait())
+            can_wait = asyncio.create_task(cancel.wait())
+            try:
+                await asyncio.wait(
+                    {cap_wait, can_wait},
+                    timeout=duration_s + 8.0,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+            finally:
+                self._clone_capture_active = False
+                for t in (cap_wait, can_wait):
+                    if not t.done():
+                        t.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await t
+
+            if cancel.is_set() or self._closed:
+                return
+
+            captured_pcm = bytes(self._clone_buf)
+            self._clone_buf.clear()
+            captured_s = len(captured_pcm) / float(16000 * 2)
+            captured_rms = rms_int16(captured_pcm) if captured_pcm else 0.0
+
+            await self.send_json(
+                {
+                    "type": "clone_recording_complete",
+                    "duration_s": round(captured_s, 2),
+                    "name": voice_name,
+                }
+            )
+
+            min_needed_s = min(3.0, duration_s * 0.5)
+            if captured_s < min_needed_s or captured_rms < 15.0:
+                await self.send_json(
+                    {
+                        "type": "error",
+                        "message": (
+                            f"Could not hear enough speech to clone ({captured_s:.1f}s captured). "
+                            "Try speaking a bit closer to your microphone."
+                        ),
+                    }
+                )
+                await self.set_state("listening")
+                return
+
+            # 3. Upload 16 kHz WAV to Sarvam Instant Voice Cloning and hot-activate
+            await self.set_state(
+                "tool_running",
+                tool="sarvam_clone",
+                preview=f"Cloning '{voice_name}' with Sarvam AI...",
+            )
+            wav_bytes = pcm_to_wav_bytes(captured_pcm, sample_rate=16000)
+            injected_client = getattr(self.ws.app.state, "sarvam_http_client", None)
+            created = await create_sarvam_cloned_voice(
+                raw_bytes=wav_bytes,
+                filename=f"{voice_name.lower().replace(' ', '_')}.wav",
+                name=voice_name,
+                language=clone_lang,
+                remove_background_noise=True,
+                content_type="audio/wav",
+                api_key=self.cfg.sarvam_api_key,
+                base_url=self.cfg.sarvam_base_url,
+                client=injected_client,
+            )
+
+            voice_id = created["voice_id"]
+            existing = _index_local_clone_profiles(self.cfg.voices_dir)
+            profile_id = _resolve_clone_profile_id(
+                self.cfg.voices_dir,
+                name=created["name"],
+                voice_id=voice_id,
+                existing_by_voice_id=existing,
+            )
+            _write_clone_voice_manifest(
+                self.cfg.voices_dir,
+                profile_id=profile_id,
+                display_name=created["name"],
+                voice_id=voice_id,
+                language=created["language"],
+                reference_text=created.get("reference_text", ""),
+                background_noise_removed=created.get("background_noise_removed", True),
+            )
+
+            await self.registry.reload_voices()
+            await self.registry.ensure_tts_loaded("sarvam_clone")
+            voice = self.registry.set_active_voice(profile_id)
+            await broadcast_voices_reloaded(self.registry)
+            await self.send_json(
+                {
+                    "type": "voice_changed",
+                    "active_voice": voice.id,
+                    "engine": voice.engine,
+                    "voice": voice.to_public_dict(),
+                }
+            )
+            await self.send_json(
+                {
+                    "type": "voice_cloned",
+                    "ok": True,
+                    "handsfree": True,
+                    "voice_id": voice_id,
+                    "profile_id": voice.id,
+                    "display_name": voice.display_name,
+                    "language": created["language"],
+                    "reference_text": created.get("reference_text", ""),
+                }
+            )
+
+            # 4. Immediately greet back in the newly cloned voice!
+            if clone_lang == "hi-IN":
+                greet_text = "हो गया! अब मैं बिल्कुल आपकी आवाज़ में बोल रही हूँ। बताइए, आगे क्या करना है?"
+            else:
+                greet_text = "Done! I am now speaking in your cloned voice. How do I sound?"
+
+            await self._speak_direct_message(
+                greet_text,
+                language_code=clone_lang,
+                cancel=cancel,
+                allow_barge_in=True,
+            )
+        except asyncio.CancelledError:
+            cancel.set()
+            raise
+        except Exception as exc:
+            logger.exception("Hands-free voice cloning failed: %s", exc)
+            await self.send_json({"type": "error", "message": f"Voice clone failed: {exc}"})
+        finally:
+            self._clone_capture_active = False
+            self._clone_buf.clear()
+            self._last_activity_ts = time.monotonic()
+            if not cancel.is_set() and not self._closed:
+                self.vad.reset()
+                await self.set_state("listening")
 
     async def _start_turn(
         self,

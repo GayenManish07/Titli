@@ -6,12 +6,12 @@
 
 [![Sarvam AI](https://img.shields.io/badge/Sarvam_AI-7_Products-ff38a3?style=for-the-badge)](https://www.sarvam.ai)
 [![Indian Languages](https://img.shields.io/badge/Languages-22_Indic_%2B_EN--IN-db2777?style=for-the-badge)](#pan-indian-language--voice-matrix)
-[![Voice Cloning](https://img.shields.io/badge/Voice_Cloning-12s_Instant-9333ea?style=for-the-badge)](#one-click-12-second-instant-voice-cloning)
+[![Voice Cloning](https://img.shields.io/badge/Voice_Cloning-12s_Instant-9333ea?style=for-the-badge)](#one-click--hands-free-12-second-instant-voice-cloning)
 [![License: MIT](https://img.shields.io/badge/License-MIT-3b82f6?style=for-the-badge)](LICENSE)
 
 <br />
 
-[**What It Does**](#what-it-does) · [**Sarvam AI Products Used**](#sarvam-ai-products-used) · [**How to Run It**](#how-to-run-it) · [**12s Voice Cloning**](#one-click-12-second-instant-voice-cloning) · [**Languages**](#pan-indian-language--voice-matrix) · [**Demo Script**](#2-minute-live-hackathon-demo-script) · [**Architecture**](#architecture)
+[**What It Does**](#what-it-does) · [**Sarvam AI Products Used**](#sarvam-ai-products-used) · [**How to Run It**](#how-to-run-it) · [**12s Voice Cloning**](#one-click--hands-free-12-second-instant-voice-cloning) · [**Languages**](#pan-indian-language--voice-matrix) · [**Demo Script**](#2-minute-live-hackathon-demo-script) · [**Architecture**](#architecture)
 
 </div>
 
@@ -148,12 +148,12 @@ python -m pytest -v server\tests
 
 ---
 
-## One-Click 12-Second Instant Voice Cloning
+## One-Click & Hands-Free 12-Second Instant Voice Cloning
 
 Clone any voice directly from the floating butterfly — **no GPU, no restart**:
 
-1. **Record or Drop Audio:** Right-click the butterfly tray icon -> **Clone a Voice (Mic / Audio)...** to record a **12-second live sample** (countdown + RMS level bar), or simply **drag-and-drop a `.wav` / `.mp3` / `.m4a` / `.ogg` / `.flac`** onto Titli.
-2. **Clone & Hot-Activate:** Titli calls `POST /v1/sarvam/voices/clone` -> Sarvam denoises the clip, creates a reusable `voice_id`, writes a local gitignored `voices/clone_<slug>/voice.yaml`, and immediately greets you back in that cloned voice via `wss://api.sarvam.ai/voices/clone/ws`.
+1. **Totally Hands-Free by Voice:** Just say **"Clone my voice"** (or **"Clone my voice as Manish"**, **"Meri aawaz clone karo"**, **"मेरी आवाज़ क्लोन करो"**). Titli prompts you aloud, records 12 seconds automatically with a live HUD countdown bar, clones your voice via Sarvam AI, and immediately replies in your newly cloned voice — zero clicks needed.
+2. **Or Record / Drop Audio Manually:** Right-click the butterfly tray icon -> **Clone a Voice (Mic / Audio)...** to record a 12-second sample, or **drag-and-drop a `.wav` / `.mp3` / `.m4a` / `.ogg` / `.flac`** onto Titli.
 3. **Sync Across Sessions:** Use Tray -> **Sync Sarvam Cloned Voices** anytime to pull previously cloned voices from your Sarvam workspace into the Voice Profile menu.
 
 ```powershell

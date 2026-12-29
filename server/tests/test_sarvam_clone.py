@@ -699,3 +699,138 @@ def test_titli_clone_template_and_registry_discovery(default_hub_config: HubConf
     reg.discover_all()
     assert "sarvam_bulbul" in reg.tts_engines
     assert "sarvam_clone" in reg.tts_engines
+
+
+# ---------------------------------------------------------------------------
+# 5. Hands-free keyword-triggered voice cloning ("clone my voice")
+# ---------------------------------------------------------------------------
+
+
+def test_extract_clone_voice_command_phrases_and_names() -> None:
+    from hermes_sarvam.routes_ws import extract_clone_voice_command
+
+    assert extract_clone_voice_command("Clone my voice") == (True, None)
+    assert extract_clone_voice_command("Hey Titli, clone my voice!") == (True, None)
+    assert extract_clone_voice_command("Clone my voice as Manish") == (True, "Manish")
+    assert extract_clone_voice_command("Please copy my voice named Priya Sharma") == (True, "Priya Sharma")
+    assert extract_clone_voice_command("Meri aawaz clone karo") == (True, None)
+    assert extract_clone_voice_command("मेरी आवाज़ क्लोन करो") == (True, None)
+
+    # Normal conversation must NOT trigger hands-free cloning
+    assert extract_clone_voice_command("Tell me a story about voice cloning technology") == (False, None)
+    assert extract_clone_voice_command("What is the weather in Bengaluru today?") == (False, None)
+
+
+def test_ws_handsfree_voice_clone_end_to_end(
+    make_test_hub_config,
+    tmp_path: Path,
+) -> None:
+    voices_dir = _make_isolated_voices_dir(tmp_path)
+    cfg = _make_isolated_cfg(make_test_hub_config, voices_dir)
+    cfg.turn["clone_voice_duration_s"] = 0.4
+    cfg.turn["clone_settle_s"] = 0.0
+
+    reg = ModuleRegistry(cfg)
+    mock_bulbul = _StubTTS("sarvam_bulbul", b"\x01\x00")
+    mock_clone = _StubTTS("sarvam_clone", b"\x02\x00")
+    reg.tts_engines["sarvam_bulbul"] = mock_bulbul
+    reg.tts_engines["sarvam_clone"] = mock_clone
+    reg.stt_engines["sarvam_saaras"] = _StubSTT()
+    reg.agent_backends["sarvam_chat"] = _StubAgent()
+
+    create_calls: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST" and request.url.path == "/voices/create":
+            create_calls.append({"path": request.url.path, "len": len(request.read())})
+            return httpx.Response(
+                200,
+                json={
+                    "status": "success",
+                    "data": {
+                        "voice_id": "sv_handsfree_001",
+                        "name": "Manish",
+                        "language": "hi-IN",
+                        "reference_text": "Namaste, main hoon Manish.",
+                        "background_noise_removed": True,
+                    },
+                },
+            )
+        return httpx.Response(404, text="not found")
+
+    mock_http = make_mock_httpx_client(handler)
+    app = create_app(cfg, registry=reg, skip_startup_load=True)
+    app.state.sarvam_http_client = mock_http
+
+    sine_frame = make_sine_pcm_int16(duration_s=0.1, sample_rate=16000, amplitude=4500)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws/voice") as ws:
+            ready = ws.receive_json()
+            assert ready["type"] == "ready"
+            assert ready["active_voice"] == "sarvam_hinglish_default"
+
+            # Trigger hands-free cloning via phrase with custom name
+            ws.send_json({"type": "text_input", "text": "Clone my voice as Manish", "language": "hi-IN"})
+
+            cue_audio_start: dict[str, Any] = {}
+            rec_started: dict[str, Any] = {}
+            for _ in range(40):
+                msg = ws.receive()
+                if msg.get("text"):
+                    ev = json.loads(msg["text"])
+                    if ev["type"] == "audio_start" and not cue_audio_start:
+                        cue_audio_start = ev
+                    elif ev["type"] == "audio_end":
+                        ws.send_json({"type": "audio_playback_done", "turn_id": ev["turn_id"]})
+                    elif ev["type"] == "clone_recording_start":
+                        rec_started = ev
+                        break
+
+            assert cue_audio_start["engine"] == "sarvam_bulbul"
+            assert rec_started["type"] == "clone_recording_start"
+            assert rec_started["name"] == "Manish"
+
+            # Stream 0.5s of spoken 16 kHz PCM frames (>= 0.4s target)
+            for _ in range(5):
+                ws.send_bytes(sine_frame)
+
+            saw_progress = False
+            saw_complete = False
+            cloned_ev: dict[str, Any] = {}
+            greet_start: dict[str, Any] = {}
+            greet_pcm = bytearray()
+
+            for _ in range(60):
+                msg = ws.receive()
+                if msg.get("bytes"):
+                    greet_pcm.extend(msg["bytes"])
+                    continue
+                if msg.get("text"):
+                    ev = json.loads(msg["text"])
+                    t = ev["type"]
+                    if t == "clone_recording_progress":
+                        saw_progress = True
+                    elif t == "clone_recording_complete":
+                        saw_complete = True
+                    elif t == "voice_cloned":
+                        cloned_ev = ev
+                    elif t == "audio_start":
+                        greet_start = ev
+                    elif t == "audio_end":
+                        ws.send_json({"type": "audio_playback_done", "turn_id": ev["turn_id"]})
+                        break
+
+            assert saw_progress is True
+            assert saw_complete is True
+            assert len(create_calls) == 1
+            assert cloned_ev["ok"] is True
+            assert cloned_ev["handsfree"] is True
+            assert cloned_ev["voice_id"] == "sv_handsfree_001"
+            assert cloned_ev["profile_id"] == "clone_manish"
+            assert greet_start["engine"] == "sarvam_clone"
+            assert greet_start["voice"] == "clone_manish"
+            assert bytes(greet_pcm).startswith(b"\x02\x00")
+            assert (voices_dir / "clone_manish" / "voice.yaml").is_file()
+
+    asyncio.run(mock_http.aclose())
