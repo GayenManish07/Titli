@@ -10,6 +10,7 @@ import logging
 import re
 import shutil
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -42,17 +43,50 @@ class TranslateRequest(BaseModel):
     enable_preprocessing: bool = True
 
 
+def _block_sort_key(item: tuple[int, dict[str, Any]]) -> tuple[int, float, int]:
+    idx, block = item
+    order = block.get("reading_order")
+    if isinstance(order, (int, float)):
+        return (0, float(order), idx)
+    return (1, 0.0, idx)
+
+
+def _extract_page_text(item: Any) -> str:
+    if isinstance(item, str):
+        return item.strip()
+    if not isinstance(item, dict):
+        return ""
+    for key in ("markdown", "content", "text", "extracted_text", "md"):
+        val = item.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    blocks = item.get("blocks")
+    if isinstance(blocks, list):
+        dict_blocks = [(i, b) for i, b in enumerate(blocks) if isinstance(b, dict)]
+        dict_blocks.sort(key=_block_sort_key)
+        parts = [
+            str(b.get("text") or b.get("content") or b.get("markdown") or "").strip()
+            for _, b in dict_blocks
+        ]
+        return "\n".join(p for p in parts if p)
+    return ""
+
+
 def _extract_parsed_content(data: dict[str, Any]) -> tuple[str, list[Any]]:
-    """Normalize text/markdown and page list from Sarvam Vision results payloads."""
+    """Normalize text/markdown and page list from Sarvam Vision results payloads.
+
+    Handles top-level ``content``/``markdown``/``pages``, nested ``results.*``,
+    and live Sarvam Vision ``documents[*].pages[*].blocks[*]`` envelopes.
+    """
     pages = data.get("pages") if isinstance(data.get("pages"), list) else []
-    for key in ("content", "markdown", "text", "extracted_text"):
+    for key in ("content", "markdown", "text", "extracted_text", "md"):
         val = data.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip(), pages
 
     results = data.get("results")
     if isinstance(results, dict):
-        for key in ("content", "markdown", "text"):
+        for key in ("content", "markdown", "text", "md"):
             val = results.get(key)
             if isinstance(val, str) and val.strip():
                 return val.strip(), pages
@@ -63,15 +97,42 @@ def _extract_parsed_content(data: dict[str, Any]) -> tuple[str, list[Any]]:
 
     chunks: list[str] = []
     for item in pages:
-        if isinstance(item, str) and item.strip():
-            chunks.append(item.strip())
-        elif isinstance(item, dict):
-            for key in ("markdown", "content", "text"):
-                val = item.get(key)
-                if isinstance(val, str) and val.strip():
-                    chunks.append(val.strip())
-                    break
-    return "\n\n".join(chunks).strip(), pages
+        txt = _extract_page_text(item)
+        if txt:
+            chunks.append(txt)
+    if chunks:
+        return "\n\n".join(chunks).strip(), pages
+
+    # Live Sarvam Vision `/doc-ai/v1/job/{id}/results` returns `documents[*].pages[*].blocks[*]`
+    docs = data.get("documents")
+    if isinstance(docs, list):
+        collected_pages: list[Any] = []
+        doc_chunks: list[str] = []
+        for doc in docs:
+            if not isinstance(doc, dict):
+                continue
+            d_pages = doc.get("pages") if isinstance(doc.get("pages"), list) else []
+            collected_pages.extend(d_pages)
+            page_texts = [t for p in d_pages if (t := _extract_page_text(p))]
+            if page_texts:
+                doc_chunks.extend(page_texts)
+            else:
+                for key in ("markdown", "content", "text", "extracted_text", "md"):
+                    val = doc.get(key)
+                    if isinstance(val, str) and val.strip():
+                        doc_chunks.append(val.strip())
+                        break
+        if doc_chunks or collected_pages:
+            return "\n\n".join(doc_chunks).strip(), collected_pages
+
+    return "", pages
+
+
+def _resolve_sarvam_url(base: str, raw_url: Any, default_path: str) -> str:
+    candidate = str(raw_url or "").strip()
+    if not candidate:
+        return f"{base.rstrip('/')}/{default_path.lstrip('/')}"
+    return urllib.parse.urljoin(f"{base.rstrip('/')}/", candidate)
 
 
 async def translate_with_sarvam(
@@ -226,8 +287,8 @@ async def parse_document_with_sarvam(
             raise RuntimeError("Sarvam Vision response did not include a job_id")
 
         # Step 2: Poll job status until terminal state or timeout
-        status_url = str(submit_json.get("status_url") or f"{base}/doc-ai/v1/job/{job_id}/status")
-        results_url = str(submit_json.get("results_url") or f"{base}/doc-ai/v1/job/{job_id}/results")
+        status_url = _resolve_sarvam_url(base, submit_json.get("status_url"), f"/doc-ai/v1/job/{job_id}/status")
+        results_url = _resolve_sarvam_url(base, submit_json.get("results_url"), f"/doc-ai/v1/job/{job_id}/results")
         deadline = time.monotonic() + max(1.0, timeout_s)
         job_state = str(submit_json.get("job_state") or submit_json.get("status") or "pending").lower()
 
@@ -246,7 +307,7 @@ async def parse_document_with_sarvam(
             st_json = status_resp.json()
             job_state = str(st_json.get("job_state") or st_json.get("status") or "").strip().lower()
             if st_json.get("results_url"):
-                results_url = str(st_json["results_url"])
+                results_url = _resolve_sarvam_url(base, st_json["results_url"], f"/doc-ai/v1/job/{job_id}/results")
             if job_state in _TERMINAL_ERR_STATES:
                 err_msg = st_json.get("error") or st_json.get("message") or job_state
                 raise RuntimeError(f"Sarvam Vision job {job_id} failed: {err_msg}")

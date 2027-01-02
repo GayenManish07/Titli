@@ -30,6 +30,9 @@ overlay/release/
 # User-created local Sarvam cloned voice profiles
 voices/clone_*/
 
+# Local Agensi marketplace skill repackaging workspace (kept out of public hackathon repo)
+agensi-skill/
+
 # Model weights & transient outputs
 *.tflite
 *.safetensors

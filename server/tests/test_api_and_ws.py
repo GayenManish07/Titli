@@ -711,3 +711,70 @@ def test_ws_voice_continues_speaking_after_single_clause_tts_error(make_test_hub
             # All 3 clauses attempted; clauses 1 and 3 delivered audio (2 frames)
             assert len(flaky_tts.calls) == 3
             assert len(pcm_frames) == 2
+
+
+def test_sarvam_doc_parse_extracts_nested_documents_blocks_in_reading_order(make_test_hub_config) -> None:
+    """Verify Sarvam Vision live `documents[*].pages[*].blocks[*]` envelope & relative URLs."""
+    app, _, _, _ = _build_mocked_app(make_test_hub_config, sarvam_api_key=TEST_SARVAM_KEY)
+
+    def nested_vision_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/doc-ai/v1/job/parse":
+            return httpx.Response(
+                201,
+                json={
+                    "job_id": "vjob-nested",
+                    "status": "pending",
+                    "status_url": "/doc-ai/v1/job/vjob-nested/status",
+                },
+            )
+        if request.url.path == "/doc-ai/v1/job/vjob-nested/status":
+            return httpx.Response(
+                200,
+                json={
+                    "job_id": "vjob-nested",
+                    "status": "completed",
+                    "results_url": "/doc-ai/v1/job/vjob-nested/results",
+                },
+            )
+        if request.url.path == "/doc-ai/v1/job/vjob-nested/results":
+            return httpx.Response(
+                200,
+                json={
+                    "job_id": "vjob-nested",
+                    "status": "completed",
+                    "documents": [
+                        {
+                            "filename": "gst.png",
+                            "page_count": 1,
+                            "pages": [
+                                {
+                                    "page_num": 1,
+                                    "blocks": [
+                                        {"reading_order": 2, "text": "Grand Total: Rs. 17,700"},
+                                        {"reading_order": 0, "text": "TAX INVOICE"},
+                                        {"reading_order": 1, "text": "GSTIN: 29ABCDE1234F1Z5"},
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+        return httpx.Response(404)
+
+    mock_http = make_mock_httpx_client(nested_vision_handler)
+    app.state.sarvam_http_client = mock_http
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/sarvam/doc-parse",
+            files={"file": ("gst.png", b"\x89PNG\r\n\x1a\nmock", "image/png")},
+            data={"language": "en-IN", "output_format": "md"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["content"] == "TAX INVOICE\nGSTIN: 29ABCDE1234F1Z5\nGrand Total: Rs. 17,700"
+        assert len(body["pages"]) == 1
+
+    asyncio.run(mock_http.aclose())
